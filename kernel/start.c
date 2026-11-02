@@ -48,7 +48,7 @@ void start(void) {
     // 5. 关闭 S 态中断
     w_sie(0);
 
-    // Lab2 使用 Bare 模式（satp=0），内核和用户程序直接使用物理地址。
+    // 启动时暂用 Bare；main 建立完整内核页表后才启用 Sv39。
     w_satp(0);
     // menvcfg.STCE 允许 S 态通过 stimecmp 设置时钟中断期限。
     w_menvcfg(r_menvcfg() | MENVCFG_STCE);

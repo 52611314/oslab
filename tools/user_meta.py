@@ -1,31 +1,62 @@
-"""Keep real ELF entry/BSS metadata separate from the supplied table ABI."""
-# 编译时工具：保留真实入口和含 BSS 的大小，不改变赠送表 ABI。
+"""Derive a page-separated linker script; keep ELF metadata outside table ABI."""
 import pathlib
 import struct
 import sys
-print("/* Generated from user ELF files. */")
-print("struct usermeta { const char *name; uint64 entry, memsize; };")
+if sys.argv[1:] == ["--linker"]:
+    source = pathlib.Path("user/user.ld").read_text()
+    changes = {
+        "  .text : { *(.text .text.*) }":
+        "  .text : { *(.text .text.*) }\n  lab3_text_end = .;",
+        "  .rodata : { *(.rodata .rodata.*) }":
+        "  . = ALIGN(4096);\n  lab3_ro_start = .;\n"
+        "  .rodata : { *(.rodata .rodata.*) *(.srodata*) }\n  lab3_ro_end = .;",
+        "  .data : { *(.data .data.*) }":
+        "  . = ALIGN(4096);\n  lab3_rw_start = .;\n"
+        "  .data : { *(.data .data.*) *(.sdata*) }\n  lab3_data_end = .;",
+        "  .bss : {": "  . = ALIGN(8);\n  lab3_bss_start = .;\n  .bss : {",
+    }
+    for old, new in changes.items():
+        if source.count(old) != 1:
+            raise SystemExit("unexpected course user.ld; inspect before deriving")
+        source = source.replace(old, new)
+    print("/* Generated from unmodified user/user.ld for Lab3. */\n" + source)
+    raise SystemExit(0)
+
+print("/* Generated from ELF symbols, including BSS. */")
+print("struct usermeta { const char *name; uint64 entry, text_end, ro_start, "
+      "ro_end, rw_start, data_end, bss_start, memsize; };")
 print("static const struct usermeta user_meta[] = {")
-# 命令行传入程序名；Makefile 将输出写入 kernel/user_meta.h。
 for name in sys.argv[1:]:
     data = pathlib.Path(f"user-flat/{name}.elf").read_bytes()
-    # 按小端 ELF64 格式解码，检查 RISC-V 机器编号 243。
     hdr = struct.unpack_from("<16sHHIQQQIHHHHHH", data)
     if hdr[0][:6] != b"\x7fELF\x02\x01" or hdr[2] != 243:
         raise SystemExit(f"not a little-endian RISC-V ELF64: {name}")
-    # e_entry 为真实入口；后三项定位程序头，不假定入口等于二进制首地址。
-    entry, phoff, phsize, phcount = hdr[4], hdr[5], hdr[9], hdr[10]
-    loads = []
-    for i in range(phcount):
-        ph = struct.unpack_from("<IIQQQQQQ", data, phoff + i * phsize)
-        # PT_LOAD=1，p_memsz 包含不占文件字节的 BSS，供内存范围检查使用。
-        if ph[0] == 1:
-            loads.append((ph[3], ph[3] + ph[6]))
-    # 计算可加载段覆盖范围，检查约定物理基址与入口合法性。
-    base = min(p[0] for p in loads)
-    end = max(p[1] for p in loads)
-    if base != 0x81000000 or not base <= entry < end:
-        raise SystemExit(f"incorrect bare-mode user address: {name}")
-    # 输出名字、入口和内存占用，供 procexec 加载程序。
-    print(f'  {{"{name}", 0x{entry:x}UL, {end - base}UL}},')
+    entry, shoff, shsize, shcount = hdr[4], hdr[6], hdr[11], hdr[12]
+    sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shsize)
+                for i in range(shcount)]
+    symbols = {}
+    for section in sections:
+        if section[1] != 2:  # SHT_SYMTAB
+            continue
+        strings = sections[section[6]]
+        strings = data[strings[4]:strings[4] + strings[5]]
+        for off in range(section[4], section[4] + section[5], section[9]):
+            sym = struct.unpack_from("<IBBHQQ", data, off)
+            key = strings[sym[0]:].split(b"\0", 1)[0].decode()
+            symbols[key] = sym[4]
+    fields = [symbols[k] for k in ("lab3_text_end", "lab3_ro_start",
+              "lab3_ro_end", "lab3_rw_start", "lab3_data_end",
+              "lab3_bss_start", "end")]
+    te, rs, re, rw, de, bs, end = fields
+    if not (0 <= entry < te <= rs <= re <= rw <= de <= bs <= end):
+        raise SystemExit(f"invalid user segment boundaries: {name}")
+    if rs % 4096 or rw % 4096 or min(s[3] for s in sections if s[2] & 2) != 0:
+        raise SystemExit(f"user image must start at VA 0 with separate pages: {name}")
+    for s in sections:
+        if s[2] & 2 and s[5]:
+            if s[3] + s[5] > end:
+                raise SystemExit(f"uncovered ELF section: {name}")
+            if s[2] & 1 and s[3] < rw:
+                raise SystemExit(f"writable section overlaps read-only pages: {name}")
+    print('  {"' + name + '", ' + ', '.join(f"0x{x:x}UL" for x in [entry] + fields) + '},')
 print("};")

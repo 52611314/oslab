@@ -1,0 +1,18 @@
+# 复用原 inject_uart.py；它固定等待 "$ "，boot TIMEOUT 由实际 sh> 断言补足。
+EXPECT OSLAB1 sid=2024302181049 mod97=0x60
+EXPECT DUMP-PAGETABLE end
+EXPECT sh>
+SEND hi
+EXPECT hi: user program running
+SEND badaccess
+EXPECT TEST-3a PASS:
+EXPECT TEST-3b PASS:
+SEND memcap
+# memcap 的正常耗时可超过脚本 EXPECT 的 10 秒；先留足执行时间。
+WAIT 30000
+WAIT 30000
+WAIT 30000
+WAIT 30000
+EXPECT TEST-4 PASS:
+SEND hi
+EXPECT (?s)TEST-4 PASS:.*hi: user program running

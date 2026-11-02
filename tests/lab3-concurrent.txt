@@ -1,0 +1,12 @@
+# 仅在 LAB3_BOOT_SPIN=1 构建运行：sh 与独立 spin 真实共存，hi 使用第三槽。
+EXPECT sh>
+EXPECT spin 0
+SEND hi
+EXPECT hi: user program running, pid=3
+WAIT 200
+SEND hi
+EXPECT hi: user program running, pid=4
+WAIT 200
+SEND hi
+EXPECT hi: user program running, pid=5
+EXPECT spin [1-9][0-9]*

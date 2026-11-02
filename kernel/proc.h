@@ -1,5 +1,6 @@
 #ifndef PROC_H
 #define PROC_H
+#include "riscv.h"
 #include "lab2.h"
 
 struct trapframe {
@@ -14,16 +15,17 @@ struct context {
   uint64 ra, sp, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11;
 };
 // 空闲、可运行、正在运行、等待事件、已退出待回收。
-enum procstate { UNUSED, RUNNABLE, RUNNING, SLEEPING, ZOMBIE };
+enum procstate { UNUSED, USED, RUNNABLE, RUNNING, SLEEPING, ZOMBIE };
 struct proc {
   enum procstate state;       // 生命周期状态，由调度、睡眠、唤醒和退出代码更新。
   int pid, status;            // 进程编号与退出码。
   struct proc *parent;        // 父进程，供 wait/exit 配合使用。
   void *chan;                // 等待事件标识，相同地址代表同一事件。
   struct context context;    // 该进程的内核函数执行现场。
-  struct trapframe tf;       // 该进程的用户寄存器和返回地址。
+  struct trapframe *tf;      // 独立物理页，经 TRAPFRAME 映射给跳板（无 U）。
+  pagetable_t pagetable;     // 独立用户页表，内核经物理恒等映射访问。
+  uint64 heapbase, sz;       // 初始堆起点与当前字节边界，收缩不得越过 heapbase。
   uchar kstack[4096] __attribute__((aligned(16))); // 独立内核栈。
-  uchar image[LAB2_USER_SIZE]; // 用户内存快照，包含代码、数据、BSS 和用户栈。
 };
 void procinit(void);
 void userinit(void);
@@ -35,5 +37,8 @@ int procwait(uint64 status);
 void procexit(int status) __attribute__((noreturn));
 void procsleep(void *chan);
 void procwakeup(void *chan);
+void procyield(void);
+long procsbrk(int n);
+void procdump(void);
 void swtch(struct context *old, struct context *next);
 #endif

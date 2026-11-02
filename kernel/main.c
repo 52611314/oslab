@@ -18,8 +18,11 @@
 #include "console.h"
 #include "printf.h"
 #include "proc.h"
+#include "kalloc.h"
+#include "vmm.h"
 
 void main(void) {
+  // 执行顺序：初始化 UART、PLIC 和输入缓冲；输出学号及 mod97 横幅；输出 printf 零值测试；输出负值测试；输出最大 int 测试；输出空字符串测试；输出长字符串测试；初始化物理页位图；执行默认关闭的物理页和页表自测；建立内核页表；启用内核 Sv39 分页；如果启用 LAB3_VM_ONLY 则打印 satp 并停在 wfi；初始化进程表和调度器现场；初始化陷阱向量及设备和时钟中断来源；创建并装载首个用户 sh；进入调度器。
     consoleinit();
 
     // 输出 banner
@@ -34,7 +37,14 @@ void main(void) {
     printf("testempty=%s\n", "");
     printf("testlong=%s\n", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 
-    
+    kinit();
+    vmselftest();
+    kvminit();
+    kvminithart();
+#ifdef LAB3_VM_ONLY
+    printf("LAB3-SELFTEST kernel Sv39 PASS satp=0x%x\n", r_satp());
+    for (;;) asm volatile("wfi");
+#endif
     procinit();
     
     trapinit();

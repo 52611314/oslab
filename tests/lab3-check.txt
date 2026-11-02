@@ -1,0 +1,19 @@
+EXPECT sh>
+SEND lab3check
+EXPECT LAB3 guard read/write both pages PASS
+EXPECT CROSS-PAGE-COPY
+EXPECT LAB3 user pointer permissions PASS
+EXPECT LAB3 READ ready
+SEND CROSS-READ-OK
+EXPECT LAB3 cross-page read/write PASS
+EXPECT LAB3 fork isolation and wait PASS
+EXPECT LAB3 exec names and missing-program rollback PASS
+EXPECT LAB3 sbrk boundaries and EAGER PASS
+WAIT 30000
+WAIT 30000
+WAIT 30000
+WAIT 30000
+EXPECT LAB3 OOM sbrk/fork/exec rollback PASS
+EXPECT LAB3-CHECK ALL PASS
+SEND hi
+EXPECT (?s)LAB3-CHECK ALL PASS.*hi: user program running

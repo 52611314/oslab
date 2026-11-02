@@ -18,6 +18,7 @@
 #include "console.h"
 #include "course_sid.h"
 #include "proc.h"
+#include "vmm.h"
 
 #define LSR 5
 #define THR 0
@@ -68,6 +69,8 @@ void consoleinit(void) {
 void consoleintr(void) {
     while (*(volatile uint8 *)(UART0 + LSR) & 1) {
         char c = *(volatile uint8 *)UART0;
+        // 文档允许的现场重放入口：Ctrl-P 观察所有在用进程，不扩展 shell。
+        if (c == 0x10) { procdump(); continue; }
         // 将回车统一为换行；随后是键盘输入回显，与用户程序 write 的输出不同。
         if (c == '\r') c = '\n';
         consoleputc(c);
@@ -84,15 +87,18 @@ void consoleintr(void) {
 }
 
 // 返回当前可读数据；字符流模式不保证一次 read 对应完整一行。
-int consoleread(char *dst, int n) {
+int consoleread(uint64 dst, int n) {
     if (!n) return 0;
     // 单核下检查条件和登记睡眠期间保持关中断，避免漏掉一次唤醒。
     while (input.r == input.ready) procsleep(&input.r);
     int copied = 0;
     while (copied < n && input.r != input.ready) {
         // 消费一个字节并推进 r；每个入队字节最多交给用户程序一次。
-        char c = input.buf[input.r++ % LAB2_BUF_SIZE];
-        dst[copied++] = c;
+        char c = input.buf[input.r % LAB2_BUF_SIZE];
+        if (copyout(myproc()->pagetable, dst + copied, &c, 1) < 0)
+            return copied ? copied : -1;
+        input.r++;
+        copied++;
         if (LAB2_BUF_SEMANTICS == 0 && c == '\n') break;
     }
     return copied;

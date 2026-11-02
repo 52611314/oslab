@@ -9,7 +9,15 @@ QEMU = qemu-system-riscv64
 # 将 Lab2 进程、系统调用、陷阱入口、上下文切换和内嵌程序链接进内核。
 OBJS = kernel/entry.o kernel/start.o kernel/console.o kernel/printf.o kernel/main.o \
        kernel/proc.o kernel/syscall.o kernel/trap.o kernel/kernelvec.o \
-       kernel/swtch.o kernel/trampoline.o kernel/userimg.o
+       kernel/swtch.o kernel/trampoline.o kernel/userimg.o kernel/kalloc.o kernel/vmm.o
+
+# 临时验证默认关闭；配置变化通过 stamp 触发重编译，避免混用对象。
+LAB3_SELFTEST ?= 0
+LAB3_VM_ONLY ?= 0
+LAB3_BOOT_SPIN ?= 0
+CFLAGS += $(if $(filter 1,$(LAB3_SELFTEST)),-DLAB3_SELFTEST)
+CFLAGS += $(if $(filter 1,$(LAB3_VM_ONLY)),-DLAB3_VM_ONLY)
+CFLAGS += $(if $(filter 1,$(LAB3_BOOT_SPIN)),-DLAB3_BOOT_SPIN)
 
 .PHONY: kernel qemu
 kernel: kernel/kernel
@@ -23,22 +31,42 @@ kernel/kernel: $(OBJS) kernel/kernel.ld
 %.o: %.S
 	$(CC) $(CFLAGS) -Ikernel -c -o $@ $<
 
-# 复用课程构建规则，并在依赖展开前加入两项官方测试。
+# 复用课程构建规则；下方补全最终 UPROGS 的镜像依赖。
 include Makefile.upgrade
-UPROGS += badecall bufstorm
+UPROGS += badecall bufstorm badaccess memcap lab3check
+
+.PHONY: FORCE
+FORCE:
+kernel/.lab3-config: FORCE
+	@printf '%s\n' '$(CC) $(CFLAGS) $(UFLAGS) $(UPROGS)' > $@.tmp
+	@cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@
+$(OBJS): kernel/.lab3-config
+kernel/userimg.S: $(addprefix user-flat/,$(UPROGS:=.bin)) kernel/.lab3-config
+kernel/kalloc.o kernel/vmm.o: kernel/kalloc.h kernel/vmm.h kernel/memlayout.h
+kernel/proc.o kernel/syscall.o kernel/trap.o kernel/console.o kernel/main.o: kernel/vmm.h kernel/kalloc.h kernel/memlayout.h
 
 kernel/syscall.o kernel/console.o kernel/trap.o: kernel/console.h
 kernel/proc.o: kernel/user_meta.h
 kernel/proc.o kernel/syscall.o kernel/trap.o kernel/console.o kernel/main.o: kernel/proc.h kernel/lab2.h
 
-# 从标准输入编译，使 kernel/bare 的物理地址适配头优先，赠送汇编保持原样。
-# 将 trampsec 标记为可装载代码，使其进入最终镜像。
-kernel/trampoline.o: kernel/trampoline.S kernel/bare/memlayout.h kernel/lab2.h
-	$(CC) $(CFLAGS) -Ikernel/bare -Ikernel -x assembler-with-cpp -c -o $@ - < $<
-	$(OBJCOPY) --set-section-flags trampsec=alloc,load,readonly,code $@
+# 官方 v2 跳板已具备 ax 属性和页对齐，使用标准虚拟 TRAPFRAME。
+kernel/trampoline.o: kernel/trampoline.S kernel/memlayout.h kernel/riscv.h
+	$(CC) $(CFLAGS) -Ikernel -c -o $@ $<
 
-# 不改赠送 user.ld，通过链接参数将用户代码定位到物理执行区。
-user-flat/%.bin: LD = riscv64-unknown-elf-ld --section-start=.text=0x81000000
+user-flat/user.lab3.ld: user/user.ld tools/user_meta.py
+	mkdir -p user-flat
+	python3 tools/user_meta.py --linker > $@.tmp
+	mv $@.tmp $@
+
+# 自有规则使用派生脚本；原 Makefile.upgrade 与内嵌表 ABI 保持原样。
+# Makefile/脚本变化使旧 Bare 镜像重新链接；库对象按程序命名以支持并行构建。
+$(addprefix user-flat/,$(UPROGS:=.bin)): user-flat/%.bin: user/%.c user/user.h user/ulib.c user/printf.c user/usys.S user-flat/user.lab3.ld Makefile tools/user_meta.py kernel/.lab3-config kernel/types.h kernel/syscall.h kernel/vm.h kernel/memlayout.h kernel/riscv.h
+	$(CC) $(UFLAGS) -Iuser -c user/ulib.c -o user-flat/$*.ulib.o
+	$(CC) $(UFLAGS) -Iuser -c user/printf.c -o user-flat/$*.printf.o
+	$(CC) $(UFLAGS) -Iuser -c user/usys.S -o user-flat/$*.usys.o
+	$(CC) $(UFLAGS) -Iuser -c $< -o user-flat/$*.o
+	$(LD) -T user-flat/user.lab3.ld -o user-flat/$*.elf user-flat/$*.o user-flat/$*.ulib.o user-flat/$*.printf.o user-flat/$*.usys.o
+	$(OBJCOPY) -O binary user-flat/$*.elf $@
 
 # 生成入口与内存大小表，写完临时文件再替换，避免半成品。
 kernel/user_meta.h: tools/user_meta.py $(addprefix user-flat/,$(UPROGS:=.bin))

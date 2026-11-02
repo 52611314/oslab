@@ -1,0 +1,6 @@
+EXPECT sh>
+# Ctrl-P 是只读观测入口。原脚本会原样发送本行尾的控制字符。
+SENDRAW 
+EXPECT pagetable pid=1
+SEND hi
+EXPECT hi: user program running
