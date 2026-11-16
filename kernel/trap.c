@@ -7,15 +7,16 @@
 #include "printf.h"
 #include "vmm.h"
 extern void kernelvec(void), uservec(void), userret(uint64 satp), trampoline(void);
-// stimecmp 是下一次中断期限，按个人 LAB2_TICK 增加 time 计数值。
+
 static void nexttick(void) {
   w_stimecmp(r_time() + 1000000UL * LAB2_TICK);
 }
-// start.c 已授权 S 态时钟，这里安装入口并开启相应中断来源。
+
 void trapinit(void) {
-  w_stvec((uint64)kernelvec); // 内核陷阱入口，先保存寄存器。
-  nexttick();                // 设置首个期限，建立周期性中断。
-  w_sie(SIE_SEIE | SIE_STIE); // 外部与时钟来源，全局开关另由 sstatus 控制。
+  w_stvec((uint64)kernelvec);
+  clockinit();
+  nexttick();
+  w_sie(SIE_SEIE | SIE_STIE);
 }
 // scause 最高位表示中断；低位 5 是 S 态时钟，9 是 S 态外部中断。
 static int devintr(void) {
@@ -23,6 +24,7 @@ static int devintr(void) {
   if (cause == ((1UL << 63) | 5)) {
     // 2 表示用户态时钟事件；只在用户陷阱末尾接入基本让出。
     nexttick();
+    clocktick();
     return 2;
   }
   if (cause == ((1UL << 63) | 9)) {
@@ -47,7 +49,7 @@ void kerneltrap(void) {
 }
 // uservec 保存用户寄存器后跳转
 void usertrap(void) {
-  // 执行顺序：进入前官方 uservec 已保存用户寄存器并切回内核页表和内核栈；立即把 stvec 改为 kernelvec；取得当前进程；将硬件记录的用户指令地址保存到私有 trapframe；如果原因是用户 ecall 则将 epc 加四并分发系统调用，否则识别设备中断，对未识别的用户异常打印 scause、epc、stval 并以状态 1 退出，对用户时钟中断执行基本让出；经 usertrapret 准备返回用户态。
+  // 执行顺序：进入前官方 uservec 已保存用户寄存器并切回内核页表和内核栈；立即把 stvec 改为 kernelvec；取得当前进程；将硬件记录的用户指令地址保存到私有 trapframe；如果原因是用户 ecall 则将 epc 加四并分发系统调用，否则识别设备中断，对未识别的用户异常打印 scause、epc、stval 并以状态 1 退出，对用户时钟中断累计 CPU tick 并执行带锁的让出；经 usertrapret 准备返回用户态。
   // 陷入内核态
   w_stvec((uint64)kernelvec);
   struct proc *p = myproc();
@@ -64,11 +66,17 @@ void usertrap(void) {
              p->pid, r_scause(), p->tf->epc, r_stval());
       procexit(1);
     }
-    if (device == 2) procyield();
+    if (device == 2) {
+      acquire(&p->lock);
+      p->cpu_ticks++;
+      p->last_slice_ticks++;
+      release(&p->lock);
+      procyield();
+    }
   }
   usertrapret();
 }
-// 准备返回用户态，也是新进程首次被调度的入口。
+// 准备返回用户态；新进程经 forkret 释放进程锁后进入这里。
 void usertrapret(void) {
   // 执行顺序：关闭中断以保护返回现场；取得当前进程；把内核根页表构造成 satp 并写入 trapframe；填写本进程内核栈顶；填写下次用户陷入的处理入口；填写内核 hart 编号；把 stvec 指向共享高地址 uservec；清除 SPP 并设置 SPIE 以便 sret 返回用户态；将用户 epc 写入 sepc；计算共享高地址 userret 入口；将本进程用户 satp 传给官方 userret，由跳板刷新指令缓存、切用户页表并刷新 TLB、恢复用户寄存器后执行 sret；如果跳板意外返回则永久执行 wfi。
   // 切换 stvec 和重建返回现场期间不能被中断打断。

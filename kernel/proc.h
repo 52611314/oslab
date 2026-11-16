@@ -2,6 +2,7 @@
 #define PROC_H
 #include "riscv.h"
 #include "lab2.h"
+#include "spinlock.h"
 
 struct trapframe {
   uint64 kernel_satp, kernel_sp, kernel_trap, epc, kernel_hartid;
@@ -16,7 +17,19 @@ struct context {
 };
 // 空闲、可运行、正在运行、等待事件、已退出待回收。
 enum procstate { UNUSED, USED, RUNNABLE, RUNNING, SLEEPING, ZOMBIE };
+struct cpu {
+  struct context context;
+  struct proc *proc;
+  int noff, intena;
+};
+struct cpu *mycpu(void);
+extern volatile uint64 ticks;
 struct proc {
+  struct spinlock lock;
+  int cpu_ticks, last_slice_ticks, tickets;
+  int base_priority;
+  uint64 ready_since; // 仅 RUNNABLE 等待参与老化。
+
   enum procstate state;       // 生命周期状态，由调度、睡眠、唤醒和退出代码更新。
   int pid, status;            // 进程编号与退出码。
   struct proc *parent;        // 父进程，供 wait/exit 配合使用。
@@ -35,7 +48,13 @@ int procfork(void);
 int procexec(const char *name);
 int procwait(uint64 status);
 void procexit(int status) __attribute__((noreturn));
-void procsleep(void *chan);
+void procsleep(void *chan, struct spinlock *lk);
+void sched(void);
+int procpause(int n);
+int procschedstat(int pid, uint64 cpu, uint64 slice);
+int procsetickets(int n);
+void clockinit(void);
+void clocktick(void);
 void procwakeup(void *chan);
 void procyield(void);
 long procsbrk(int n);

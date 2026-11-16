@@ -9,9 +9,13 @@ QEMU = qemu-system-riscv64
 # 将 Lab2 进程、系统调用、陷阱入口、上下文切换和内嵌程序链接进内核。
 OBJS = kernel/entry.o kernel/start.o kernel/console.o kernel/printf.o kernel/main.o \
        kernel/proc.o kernel/syscall.o kernel/trap.o kernel/kernelvec.o \
-       kernel/swtch.o kernel/trampoline.o kernel/userimg.o kernel/kalloc.o kernel/vmm.o
+       kernel/swtch.o kernel/trampoline.o kernel/userimg.o kernel/kalloc.o kernel/vmm.o kernel/spinlock.o
 
 # 临时验证默认关闭；配置变化通过 stamp 触发重编译，避免混用对象。
+LAB4_LOST_WAKE ?= 0
+CFLAGS += $(if $(filter 1,$(LAB4_LOST_WAKE)),-DLAB4_LOST_WAKE)
+LAB4_RR ?= 0
+CFLAGS += $(if $(filter 1,$(LAB4_RR)),-DLAB4_RR)
 LAB3_SELFTEST ?= 0
 LAB3_VM_ONLY ?= 0
 LAB3_BOOT_SPIN ?= 0
@@ -33,7 +37,7 @@ kernel/kernel: $(OBJS) kernel/kernel.ld
 
 # 复用课程构建规则；下方补全最终 UPROGS 的镜像依赖。
 include Makefile.upgrade
-UPROGS += badecall bufstorm badaccess memcap lab3check
+UPROGS += badecall bufstorm badaccess memcap lab3check bench lottery_test stride_test alt priority_test lab4check
 
 .PHONY: FORCE
 FORCE:
@@ -60,12 +64,13 @@ user-flat/user.lab3.ld: user/user.ld tools/user_meta.py
 
 # 自有规则使用派生脚本；原 Makefile.upgrade 与内嵌表 ABI 保持原样。
 # Makefile/脚本变化使旧 Bare 镜像重新链接；库对象按程序命名以支持并行构建。
-$(addprefix user-flat/,$(UPROGS:=.bin)): user-flat/%.bin: user/%.c user/user.h user/ulib.c user/printf.c user/usys.S user-flat/user.lab3.ld Makefile tools/user_meta.py kernel/.lab3-config kernel/types.h kernel/syscall.h kernel/vm.h kernel/memlayout.h kernel/riscv.h
+$(addprefix user-flat/,$(UPROGS:=.bin)): user-flat/%.bin: user/%.c user/user.h user/ulib.c user/printf.c user/common.c user/common.h user/usys.S user-flat/user.lab3.ld Makefile tools/user_meta.py kernel/.lab3-config kernel/types.h kernel/syscall.h kernel/vm.h kernel/memlayout.h kernel/riscv.h
 	$(CC) $(UFLAGS) -Iuser -c user/ulib.c -o user-flat/$*.ulib.o
 	$(CC) $(UFLAGS) -Iuser -c user/printf.c -o user-flat/$*.printf.o
 	$(CC) $(UFLAGS) -Iuser -c user/usys.S -o user-flat/$*.usys.o
 	$(CC) $(UFLAGS) -Iuser -c $< -o user-flat/$*.o
-	$(LD) -T user-flat/user.lab3.ld -o user-flat/$*.elf user-flat/$*.o user-flat/$*.ulib.o user-flat/$*.printf.o user-flat/$*.usys.o
+	$(CC) $(UFLAGS) -Iuser -c user/common.c -o user-flat/$*.common.o
+	$(LD) -T user-flat/user.lab3.ld -o user-flat/$*.elf user-flat/$*.o user-flat/$*.ulib.o user-flat/$*.printf.o user-flat/$*.usys.o user-flat/$*.common.o
 	$(OBJCOPY) -O binary user-flat/$*.elf $@
 
 # 生成入口与内存大小表，写完临时文件再替换，避免半成品。
@@ -79,3 +84,5 @@ qemu: kernel/kernel
 
 clean:
 	rm -f kernel/*.o kernel/kernel
+
+$(OBJS): kernel/proc.h kernel/spinlock.h

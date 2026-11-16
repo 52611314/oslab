@@ -6,6 +6,7 @@
 #include "kalloc.h"
 
 // 单核：内核入口到返回保持关中断，位图无需另加自旋锁。
+// Lab4 仍只抢占用户态；分配、释放期间不会切换执行流。
 // 以 RAM 起点编号，512 个 64 位字恰好管理 128MiB；1 表示空闲。
 #define RAM_PAGES ((PHYSTOP - KERNBASE) / PGSIZE)
 #define WORDS ((RAM_PAGES + 63) / 64)

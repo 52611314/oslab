@@ -1,0 +1,11 @@
+EXPECT sh>
+SEND priority_test
+EXPECT RESULT priority_boundary =
+WAIT 12000
+EXPECT PASS: priority9
+SEND bench
+EXPECT RESULT avg_fork_wait =
+WAIT 6000
+EXPECT PASS: bench
+SEND hi
+EXPECT (?s)PASS: bench.*hi: user program running

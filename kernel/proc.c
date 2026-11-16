@@ -8,11 +8,23 @@
 #include "vmm.h"
 #include "user_meta.h"
 
-// shell、测试父进程、测试子进程：官方 badaccess 所需的最小槽数。
-#define NPROC_MIN 3
+// shell + bench 父进程 + 八个子进程：官方并发测试所需的最小槽数。
+#if LAB4_POLICY_ID != 9
+#error "This implementation targets this student's policy ID 9"
+#endif
+#define NPROC_MIN 10
 static struct proc procs[NPROC_MIN];
-static struct proc *current;
-static struct context schedctx;
+static struct cpu cpus[1];
+static struct spinlock wait_lock, tickslock;
+volatile uint64 ticks;
+#define current (mycpu()->proc)
+static int rr_idx = -1;
+static void forkret(void) { release(&myproc()->lock); usertrapret(); }
+struct cpu *mycpu(void) {
+  if (intr_get()) panic("mycpu interrupts");
+  return &cpus[0];
+}
+
 static int nextpid = 1;
 extern uint64 _uprog_table[];
 
@@ -32,34 +44,49 @@ static int same(const char *a, const char *b) {
 
 // 只能由非该进程的内核栈调用。trapframe 不由 uvmfree 重复释放。
 static void freeproc(struct proc *p) {
-  // 执行顺序：销毁该进程的普通用户页和用户页表但不释放共享 trampoline；如果私有 trapframe 已分配则单独归还其物理页；清零进程槽使状态恢复 UNUSED，此函数必须在其他进程或调度器的栈上执行。
+  if (!holding(&p->lock)) panic("freeproc lock");
   uvmfree(p->pagetable);
   if (p->tf) kfree(p->tf);
-  zero(p, sizeof(*p));
+  // 保留已初始化且正持有的锁；只重置锁之后的进程数据。
+  zero((char *)p + sizeof(p->lock), sizeof(*p) - sizeof(p->lock));
 }
 static struct proc *allocproc(void) {
-  // 执行顺序：遍历进程槽并跳过非 UNUSED 槽，对空槽清零、设为 USED、分配 PID、设置首次内核入口 usertrapret 和内核栈顶、申请私有 trapframe 与独立页表，任一步失败则释放候选资源并返回空指针，全部成功返回进程指针；所有槽均占用时返回空指针。
   for (int i = 0; i < NPROC_MIN; i++) {
     struct proc *p = &procs[i];
-    if (p->state != UNUSED) continue;
-    zero(p, sizeof(*p));
+    acquire(&p->lock);
+    if (p->state != UNUSED) { release(&p->lock); continue; }
     p->state = USED;
     p->pid = nextpid++;
-    p->context.ra = (uint64)usertrapret;
+    p->tickets = 7 + COURSE_SID % 13;
+    p->base_priority = 1;
+    p->context.ra = (uint64)forkret;
     p->context.sp = (uint64)(p->kstack + sizeof(p->kstack));
     p->tf = kalloc();
     if (!p->tf || !(p->pagetable = uvmcreate(p->tf))) {
-      freeproc(p);
-      return 0;
+      freeproc(p); release(&p->lock); return 0;
     }
-    return p;
+    return p; // 返回时持 p->lock。
   }
   return 0;
 }
-struct proc *myproc(void) { return current; }
+struct proc *myproc(void) {
+  push_off();
+  struct proc *p = current;
+  pop_off();
+  return p;
+}
 void procinit(void) {
   zero(procs, sizeof(procs));
-  zero(&schedctx, sizeof(schedctx));
+  zero(cpus, sizeof(cpus));
+  initlock(&wait_lock, "wait");
+  for (int i = 0; i < NPROC_MIN; i++) initlock(&procs[i].lock, "proc");
+}
+void clockinit(void) { initlock(&tickslock, "ticks"); ticks = 0; }
+void clocktick(void) {
+  acquire(&tickslock);
+  ticks++;
+  procwakeup((void *)&ticks);
+  release(&tickslock);
 }
 
 int procexec(const char *name) {
@@ -108,116 +135,235 @@ fail:
 }
 
 void userinit(void) {
-  // 执行顺序：创建首个进程并设为 current；如果创建进程或装载 sh 失败则打印错误并停机；自动输出首次装配的用户页表；将 sh 设置为 RUNNABLE；如果启用默认关闭的 LAB3_BOOT_SPIN 则另外创建并装载一个可运行 spin 进程，失败时打印错误并停机；如果启用 LAB3_SELFTEST 则打印初始空闲页数；清除 current 以便进入调度器。
   current = allocproc();
-  if (!current || procexec("sh") < 0) {
-    printf("lab3: cannot load sh\n");
-    for (;;) asm volatile("wfi");
-  }
+  if (!current || procexec("sh") < 0) panic("load sh");
   dump_pagetable(current->pagetable);
+  current->ready_since = ticks;
   current->state = RUNNABLE;
+  release(&current->lock);
 #ifdef LAB3_BOOT_SPIN
-  // 仅供说明书的并发验收，默认关闭；不改赠送 shell 的前台 wait 语义。
   current = allocproc();
-  if (!current || procexec("spin") < 0) {
-    printf("lab3: cannot load concurrent spin\n");
-    for (;;) asm volatile("wfi");
-  }
+  if (!current || procexec("spin") < 0) panic("load spin");
+  current->ready_since = ticks;
   current->state = RUNNABLE;
+  release(&current->lock);
 #endif
 #ifdef LAB3_SELFTEST
   printf("LAB3-READY free=%lu\n", kfreepages());
 #endif
   current = 0;
 }
-
 void scheduler(void) {
-  // 执行顺序：永久循环调度：每轮先关中断，再逐槽回收无父进程的僵尸并跳过不可运行进程，对选中者设置 current 和 RUNNING 后通过 swtch 切换内核现场，进程让出后清除 current，如果本轮没有运行任何进程则开中断并执行 wfi 等待唤醒。
+  struct cpu *c = mycpu();
   for (;;) {
+    intr_on();
     intr_off();
-    int ran = 0;
+    acquire(&wait_lock);
     for (int i = 0; i < NPROC_MIN; i++) {
       struct proc *p = &procs[i];
-      // 无父进程的退出者由调度器在自己的栈上回收。
+      acquire(&p->lock);
       if (p->state == ZOMBIE && !p->parent) freeproc(p);
-      if (p->state != RUNNABLE) continue;
-      ran = 1;
-      current = p;
-      p->state = RUNNING;
-      swtch(&schedctx, &p->context);
-      current = 0;
+      release(&p->lock);
     }
-    if (!ran) {
-      intr_on();
+    release(&wait_lock);
+    int best = -1, priority = -1;
+    uint64 now = ticks;
+    for (int n = 1; n <= NPROC_MIN; n++) {
+      int i = (rr_idx + n) % NPROC_MIN;
+      struct proc *p = &procs[i];
+      acquire(&p->lock);
+      if (p->state == RUNNABLE) {
+        int level = p->base_priority || now - p->ready_since >= 8;
+#ifdef LAB4_RR
+        level = 0;
+#endif
+        if (level > priority)
+          {
+            best = i;
+            priority = level;
+          }
+      }
+      release(&p->lock);
+    }
+    if (best < 0) {
       asm volatile("wfi");
+      continue;
     }
+    struct proc *p = &procs[best];
+    acquire(&p->lock);
+    if (p->state != RUNNABLE)
+      {
+        release(&p->lock);
+        continue;
+      }
+    rr_idx = best;
+    p->last_slice_ticks = 0;
+    p->state = RUNNING;
+    c->proc = p;
+    swtch(&c->context, &p->context);
+    c->proc = 0;
+    release(&p->lock);
   }
+}
+void sched(void) {
+  struct proc *p = myproc();
+  struct cpu *c = mycpu();
+  if (!p || !holding(&p->lock)) panic("sched p->lock");
+  if (c->noff != 1) panic("sched locks");
+  if (p->state == RUNNING) panic("sched RUNNING");
+  if (intr_get()) panic("sched interrupts");
+  int intena = c->intena;
+  swtch(&p->context, &c->context);
+  c->intena = intena;
 }
 void procyield(void) {
-  current->state = RUNNABLE;
-  swtch(&current->context, &schedctx);
+  struct proc *p = myproc();
+  acquire(&p->lock);
+  p->ready_since = ticks;
+  p->state = RUNNABLE;
+  sched();
+  release(&p->lock);
 }
-void procsleep(void *chan) {
-  current->chan = chan;
-  current->state = SLEEPING;
-  swtch(&current->context, &schedctx);
-  current->chan = 0;
+void procsleep(void *chan, struct spinlock *lk) {
+  struct proc *p = myproc();
+  if (!p || lk == &p->lock || !holding(lk)) panic("sleep condition lock");
+#ifdef LAB4_LOST_WAKE
+  if (lk == &wait_lock) {
+    release(lk);
+    for (volatile int i = 0; i < 1000000; i++) ;
+    printf("LAB4-FAULT release-before-sleep pid=%d\n", p->pid);
+    // 单核系统调用保持关中断：显式切走，让子进程在登记休眠前 exit。
+    procyield();
+    acquire(&p->lock);
+  } else {
+    acquire(&p->lock);
+    release(lk);
+  }
+#else
+  acquire(&p->lock);
+  release(lk);
+#endif
+  p->chan = chan;
+  p->state = SLEEPING;
+  sched();
+  p->chan = 0;
+  release(&p->lock);
+  acquire(lk);
 }
 void procwakeup(void *chan) {
-  for (int i = 0; i < NPROC_MIN; i++)
-    if (procs[i].state == SLEEPING && procs[i].chan == chan)
-      procs[i].state = RUNNABLE;
+  struct proc *self = myproc();
+  for (int i = 0; i < NPROC_MIN; i++) {
+    struct proc *p = &procs[i];
+    if (p == self) continue;
+    acquire(&p->lock);
+    if (p->state == SLEEPING && p->chan == chan) {
+      p->ready_since = ticks;
+      p->state = RUNNABLE;
+    }
+    release(&p->lock);
+  }
 }
 int procfork(void) {
-  // 执行顺序：为子进程分配进程槽、私有 trapframe 和独立页表；如果没有可用槽或资源则返回 -1；如果普通用户页深拷贝失败则释放整个候选子进程并返回 -1；登记父进程；复制当前堆边界；复制堆收缩下限；复制父进程用户寄存器现场，其中 epc 已跳过 ecall；将子进程返回寄存器 a0 设为 0；将子进程设为 RUNNABLE；向父进程返回子 PID。
-  struct proc *child = allocproc();
+  struct proc *parent = myproc(), *child = allocproc();
   if (!child) return -1;
-  if (uvmcopy(current->pagetable, child->pagetable, current->sz) < 0) {
-    freeproc(child);
-    return -1;
+  if (uvmcopy(parent->pagetable, child->pagetable, parent->sz) < 0) {
+    freeproc(child); release(&child->lock); return -1;
   }
-  child->parent = current;
-  child->sz = current->sz;
-  child->heapbase = current->heapbase;
-  *child->tf = *current->tf;
+  child->sz = parent->sz;
+  child->heapbase = parent->heapbase;
+  *child->tf = *parent->tf;
   child->tf->a0 = 0;
+  child->tickets = parent->tickets;
+  child->base_priority = parent->base_priority;
+  int pid = child->pid;
+  release(&child->lock);
+  acquire(&wait_lock);
+  child->parent = parent;
+  release(&wait_lock);
+  acquire(&child->lock);
+  child->ready_since = ticks;
   child->state = RUNNABLE;
-  return child->pid;
+  release(&child->lock);
+  return pid;
 }
 int procwait(uint64 status) {
-  // 执行顺序：如果非空状态指针不具备完整用户写权限则返回 -1；循环扫描自己的子进程，发现僵尸时先安全写回退出状态，写回失败则保留子资源并返回 -1，成功则回收子资源并在自测模式打印空闲页数后返回子 PID，如果没有子进程则返回 -1，否则按父进程地址睡眠并在被唤醒后重试。
-  if (status && usercheck(current->pagetable, status, sizeof(int), 1) < 0) return -1;
+  struct proc *p = myproc();
+  if (status && usercheck(p->pagetable, status, sizeof(int), 1) < 0) return -1;
+  acquire(&wait_lock);
   for (;;) {
     int children = 0;
     for (int i = 0; i < NPROC_MIN; i++) {
       struct proc *child = &procs[i];
-      if (child->state == UNUSED || child->parent != current) continue;
+      if (child->parent != p) continue;
+      acquire(&child->lock);
       children = 1;
       if (child->state == ZOMBIE) {
         int pid = child->pid;
-        if (status && copyout(current->pagetable, status, &child->status, sizeof(int)) < 0)
-          return -1;
+        if (status && copyout(p->pagetable, status, &child->status, sizeof(int)) < 0) {
+          release(&child->lock); release(&wait_lock); return -1;
+        }
         freeproc(child);
+        release(&child->lock);
+        release(&wait_lock);
 #ifdef LAB3_SELFTEST
         printf("LAB3-REAP pid=%d free=%lu\n", pid, kfreepages());
 #endif
         return pid;
       }
+      release(&child->lock);
     }
-    if (!children) return -1;
-    procsleep(current);
+    if (!children) { release(&wait_lock); return -1; }
+    procsleep(p, &wait_lock);
   }
 }
 void procexit(int status) {
-  // 执行顺序：保存当前进程退出状态；把当前进程的所有子进程改为无父进程，交由调度器回收其退出资源；把当前进程设为 ZOMBIE；如果有父进程则唤醒它；保存当前内核现场并切回调度器，等待父进程或调度器在其他栈上回收；如果意外返回则永久执行 wfi。
-  current->status = status;
-  // 遗孤由 scheduler 回收，避免 shell 不 wait 时永久占用最小进程表。
+  struct proc *p = myproc();
+  acquire(&wait_lock);
   for (int i = 0; i < NPROC_MIN; i++)
-    if (procs[i].parent == current) procs[i].parent = 0;
-  current->state = ZOMBIE;
-  if (current->parent) procwakeup(current->parent);
-  swtch(&current->context, &schedctx);
-  for (;;) asm volatile("wfi");
+    if (procs[i].parent == p) procs[i].parent = 0;
+  if (p->parent) procwakeup(p->parent);
+  acquire(&p->lock);
+  p->status = status;
+  p->state = ZOMBIE;
+  release(&wait_lock);
+  sched();
+  panic("exit returned");
+}
+int procpause(int n) {
+  if (n < 0) return -1;
+  acquire(&tickslock);
+  uint64 start = ticks;
+  while (ticks - start < (uint)n) procsleep((void *)&ticks, &tickslock);
+  release(&tickslock);
+  return 0;
+}
+int procschedstat(int pid, uint64 cpu, uint64 slice) {
+  struct proc *self = myproc();
+  if (usercheck(self->pagetable, cpu, sizeof(int), 1) < 0 ||
+      usercheck(self->pagetable, slice, sizeof(int), 1) < 0) return -1;
+  if (pid == -1) pid = self->pid;
+  for (int i = 0; i < NPROC_MIN; i++) {
+    struct proc *p = &procs[i];
+    acquire(&p->lock);
+    if (p->pid == pid && p->state != UNUSED && p->state != USED && p->state != ZOMBIE) {
+      int a = p->cpu_ticks, b = p->last_slice_ticks;
+      release(&p->lock);
+      if (copyout(self->pagetable, cpu, &a, sizeof(a)) < 0 ||
+          copyout(self->pagetable, slice, &b, sizeof(b)) < 0) return -1;
+      return 0;
+    }
+    release(&p->lock);
+  }
+  return -1;
+}
+int procsetickets(int n) {
+  if (n < 1) return -1;
+  struct proc *p = myproc();
+  acquire(&p->lock);
+  p->tickets = n;
+  p->base_priority = n == 1 ? 0 : 1;
+  release(&p->lock);
+  return 0;
 }
 long procsbrk(int n) {
   // 执行顺序：保存旧堆边界 old 并定义新边界 next，参数 n 来自用户 sbrk 经 sys_sbrk 调用桩传入；如果 n 非负则检查地址上限并按 EAGER 分配新增页，失败返回 -1 且旧边界不变，零增量不申请新页，否则以宽整数计算收缩量并拒绝越过 heapbase，再拆除并释放完全退出堆区的物理页；全部成功后更新当前堆边界；返回扩展或收缩前的旧边界。
@@ -239,7 +385,9 @@ long procsbrk(int n) {
 void procdump(void) {
   for (int i = 0; i < NPROC_MIN; i++) {
     if (procs[i].state == UNUSED || !procs[i].pagetable) continue;
-    printf("pagetable pid=%d\n", procs[i].pid);
+    printf("pagetable pid=%d state=%d cpu=%d slice=%d priority=%d\n",
+           procs[i].pid, procs[i].state, procs[i].cpu_ticks,
+           procs[i].last_slice_ticks, procs[i].base_priority);
     dump_pagetable(procs[i].pagetable);
   }
 }

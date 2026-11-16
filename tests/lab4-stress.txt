@@ -1,0 +1,23 @@
+EXPECT sh>
+SEND bench
+WAIT 6000
+EXPECT RESULT concurrent_children = 8
+EXPECT PASS: bench
+SEND bench
+WAIT 6000
+EXPECT RESULT concurrent_children = 8
+EXPECT PASS: bench
+SEND bench
+WAIT 6000
+EXPECT RESULT concurrent_children = 8
+EXPECT PASS: bench
+SEND bench
+WAIT 6000
+EXPECT RESULT concurrent_children = 8
+EXPECT PASS: bench
+SEND bench
+WAIT 6000
+EXPECT RESULT concurrent_children = 8
+EXPECT PASS: bench
+SEND hi
+EXPECT hi: user program running

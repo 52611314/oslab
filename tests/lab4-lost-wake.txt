@@ -1,0 +1,7 @@
+EXPECT sh>
+SEND bench
+EXPECT LAB4-FAULT release-before-sleep
+WAIT 4000
+SENDRAW 
+EXPECT state=4
+WAIT 1000

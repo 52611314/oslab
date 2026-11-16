@@ -1,0 +1,12 @@
+EXPECT sh>
+SEND alt
+EXPECT PASS: alt
+SEND lab4check
+EXPECT PASS: lab4check
+SEND bench
+EXPECT RESULT avg_fork_wait =
+WAIT 6000
+EXPECT RESULT concurrent_children = 8
+EXPECT PASS: bench
+SEND hi
+EXPECT (?s)PASS: bench.*hi: user program running

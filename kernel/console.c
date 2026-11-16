@@ -28,6 +28,7 @@ static int throttle_count = 0;
 // r 为累计读位置，w 为累计写位置，ready 为可读边界；数组下标对容量取模。
 // w-r 为未消费字节数；个人 LAB2_BUF_SIZE 为 64。
 static struct {
+    struct spinlock lock;
     char buf[LAB2_BUF_SIZE];
     uint64 r, w, ready;
 } input;
@@ -57,6 +58,7 @@ void consoleinit(void) {
     *(volatile uint8 *)(UART0 + 3) = 3; // eight-bit characters, DLAB clear
     *(volatile uint8 *)(UART0 + 2) = 7; // enable and clear RX/TX FIFOs
     // 清空输入缓冲状态。
+    initlock(&input.lock, "input");
     input.r = input.w = input.ready = 0;
     // UART 源优先级为 1，在 hart 0 的 S 态上下文使能，阈值为 0。
     *(volatile uint *)(PLIC_PRIORITY + UART0_IRQ * 4) = 1;
@@ -67,6 +69,7 @@ void consoleinit(void) {
 
 // 一次中断尽量排空 UART 接收 FIFO。
 void consoleintr(void) {
+    acquire(&input.lock);
     while (*(volatile uint8 *)(UART0 + LSR) & 1) {
         char c = *(volatile uint8 *)UART0;
         // 文档允许的现场重放入口：Ctrl-P 观察所有在用进程，不扩展 shell。
@@ -84,22 +87,26 @@ void consoleintr(void) {
             procwakeup(&input.r);
         }
     }
+    release(&input.lock);
 }
 
 // 返回当前可读数据；字符流模式不保证一次 read 对应完整一行。
 int consoleread(uint64 dst, int n) {
     if (!n) return 0;
-    // 单核下检查条件和登记睡眠期间保持关中断，避免漏掉一次唤醒。
-    while (input.r == input.ready) procsleep(&input.r);
+    acquire(&input.lock);
+    while (input.r == input.ready) procsleep(&input.r, &input.lock);
     int copied = 0;
     while (copied < n && input.r != input.ready) {
         // 消费一个字节并推进 r；每个入队字节最多交给用户程序一次。
         char c = input.buf[input.r % LAB2_BUF_SIZE];
-        if (copyout(myproc()->pagetable, dst + copied, &c, 1) < 0)
+        if (copyout(myproc()->pagetable, dst + copied, &c, 1) < 0) {
+            release(&input.lock);
             return copied ? copied : -1;
+        }
         input.r++;
         copied++;
         if (LAB2_BUF_SEMANTICS == 0 && c == '\n') break;
     }
+    release(&input.lock);
     return copied;
 }

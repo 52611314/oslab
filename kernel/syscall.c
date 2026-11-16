@@ -48,6 +48,10 @@ void syscall(void) {
     if (argstr(0, name, sizeof(name)) == 0) result = procexec(name);
     break;
   }
+  case SYS_pause: result = procpause(argint(0)); break;
+  case SYS_schedstat: result = procschedstat(argint(0), argaddr(1), argaddr(2)); break;
+  case SYS_time_rdtime: result = r_time(); break;
+  case SYS_setickets: result = procsetickets(argint(0)); break;
   case SYS_getpid: result = p->pid; break;
   case SYS_sbrk:
     if (argint(1) == SBRK_EAGER || argint(1) == SBRK_LAZY)
