@@ -38,6 +38,7 @@ kernel/kernel: $(OBJS) kernel/kernel.ld
 # 复用课程构建规则；下方补全最终 UPROGS 的镜像依赖。
 include Makefile.upgrade
 UPROGS += badecall bufstorm badaccess memcap lab3check bench lottery_test stride_test alt priority_test lab4check
+UPROGS += zerocopy cowpair echo
 
 .PHONY: FORCE
 FORCE:
@@ -46,6 +47,7 @@ kernel/.lab3-config: FORCE
 	@cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@
 $(OBJS): kernel/.lab3-config
 kernel/userimg.S: $(addprefix user-flat/,$(UPROGS:=.bin)) kernel/.lab3-config
+user/usys.S: kernel/.lab3-config kernel/syscall.h
 kernel/kalloc.o kernel/vmm.o: kernel/kalloc.h kernel/vmm.h kernel/memlayout.h
 kernel/proc.o kernel/syscall.o kernel/trap.o kernel/console.o kernel/main.o: kernel/vmm.h kernel/kalloc.h kernel/memlayout.h
 
@@ -70,8 +72,12 @@ $(addprefix user-flat/,$(UPROGS:=.bin)): user-flat/%.bin: user/%.c user/user.h u
 	$(CC) $(UFLAGS) -Iuser -c user/usys.S -o user-flat/$*.usys.o
 	$(CC) $(UFLAGS) -Iuser -c $< -o user-flat/$*.o
 	$(CC) $(UFLAGS) -Iuser -c user/common.c -o user-flat/$*.common.o
-	$(LD) -T user-flat/user.lab3.ld -o user-flat/$*.elf user-flat/$*.o user-flat/$*.ulib.o user-flat/$*.printf.o user-flat/$*.usys.o user-flat/$*.common.o
+	$(LD) -T user-flat/user.lab3.ld -o user-flat/$*.elf user-flat/$*.o user-flat/$*.ulib.o user-flat/$*.printf.o user-flat/$*.usys.o user-flat/$*.common.o $(if $(filter sh,$*),--wrap=gets user-flat/sh_input.o)
 	$(OBJCOPY) -O binary user-flat/$*.elf $@
+
+user-flat/sh.bin: user-flat/sh_input.o
+user-flat/sh_input.o: user/sh_input.c user/user.h kernel/types.h user-flat/user.lab3.ld
+	$(CC) $(UFLAGS) -c -o $@ $<
 
 # 生成入口与内存大小表，写完临时文件再替换，避免半成品。
 kernel/user_meta.h: tools/user_meta.py $(addprefix user-flat/,$(UPROGS:=.bin))
