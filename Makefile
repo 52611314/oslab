@@ -22,6 +22,8 @@ LAB3_BOOT_SPIN ?= 0
 CFLAGS += $(if $(filter 1,$(LAB3_SELFTEST)),-DLAB3_SELFTEST)
 CFLAGS += $(if $(filter 1,$(LAB3_VM_ONLY)),-DLAB3_VM_ONLY)
 CFLAGS += $(if $(filter 1,$(LAB3_BOOT_SPIN)),-DLAB3_BOOT_SPIN)
+LAB5_SELFTEST ?= 0
+CFLAGS += $(if $(filter 1,$(LAB5_SELFTEST)),-DLAB5_SELFTEST)
 
 .PHONY: kernel qemu
 kernel: kernel/kernel
@@ -38,7 +40,7 @@ kernel/kernel: $(OBJS) kernel/kernel.ld
 # 复用课程构建规则；下方补全最终 UPROGS 的镜像依赖。
 include Makefile.upgrade
 UPROGS += badecall bufstorm badaccess memcap lab3check bench lottery_test stride_test alt priority_test lab4check
-UPROGS += zerocopy cowpair echo
+UPROGS += zerocopy cowpair echo cowtest
 
 .PHONY: FORCE
 FORCE:
@@ -53,6 +55,7 @@ kernel/proc.o kernel/syscall.o kernel/trap.o kernel/console.o kernel/main.o: ker
 
 kernel/syscall.o kernel/console.o kernel/trap.o: kernel/console.h
 kernel/proc.o: kernel/user_meta.h
+kernel/proc.o kernel/syscall.o: kernel/param.h
 kernel/proc.o kernel/syscall.o kernel/trap.o kernel/console.o kernel/main.o: kernel/proc.h kernel/lab2.h
 
 # 官方 v2 跳板已具备 ax 属性和页对齐，使用标准虚拟 TRAPFRAME。
@@ -76,6 +79,7 @@ $(addprefix user-flat/,$(UPROGS:=.bin)): user-flat/%.bin: user/%.c user/user.h u
 	$(OBJCOPY) -O binary user-flat/$*.elf $@
 
 user-flat/sh.bin: user-flat/sh_input.o
+user-flat/cowtest.bin: kernel/param.h kernel/course_sid.h
 user-flat/sh_input.o: user/sh_input.c user/user.h kernel/types.h user-flat/user.lab3.ld
 	$(CC) $(UFLAGS) -c -o $@ $<
 

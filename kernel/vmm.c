@@ -1,12 +1,14 @@
 #include "types.h"
 #include "riscv.h"
 #include "memlayout.h"
+#include "course_sid.h"
 #include "kalloc.h"
+#include "proc.h"
 #include "vmm.h"
 #include "printf.h"
 
 #define LEAF (PTE_R | PTE_W | PTE_X)
-// RSW 位仅在 mappages 事务中标记新中间表；提交前清除，不进入用户映射。
+// 非叶子项的临时事务标记；用户叶子的同一位由 PTE_RSW1 独立使用。
 #define NEW_TABLE (1UL << 9)
 pagetable_t kernel_pagetable;
 extern char trampoline[], userret[], kernel_end[];
@@ -180,40 +182,80 @@ int uvmalloc(pagetable_t pt, uint64 start, uint64 end, int perm) {
 }
 
 int uvmcopy(pagetable_t old, pagetable_t newpt, uint64 sz) {
-  // 执行顺序：按页遍历父进程低地址区间，跳过未映射 guard 空洞并检查普通用户叶子权限，为每个有效页申请独立物理页、复制整页内容并按原权限挂入子页表，申请失败则返回 -1，映射失败则归还尚未挂入的当前页后返回 -1；全部复制成功返回 0，失败时已挂入的子页由调用者销毁候选子空间。
+  // 子进程尚未发布为 RUNNABLE。映射失败时由调用者销毁子页表，
+  // 归还已成功取得的引用，父页表尚未提交任何改动。
   for (uint64 a = 0; a < sz; a += PGSIZE) {
     pte_t *pte = walk(old, a, 0);
     if (!pte || !(*pte & PTE_V)) continue;
     if (!(*pte & PTE_U) || !(*pte & LEAF)) return -1;
-    void *page = kalloc();
-    if (!page) return -1;
-    uint64 *d = page, *s = (uint64 *)PTE2PA(*pte);
-    for (uint i = 0; i < PGSIZE / 8; i++) d[i] = s[i];
-    if (mappages(newpt, a, PGSIZE, (uint64)page, PTE_FLAGS(*pte)) < 0) {
-      kfree(page);
-      return -1;
-    }
+    uint64 pa = PTE2PA(*pte);
+    uint flags = PTE_FLAGS(*pte) & ~PTE_RSW1;
+    if (flags & PTE_W) flags = (flags & ~PTE_W) | PTE_COW;
+    if (LAB5_REFCNT_SCHEME == 0 && kref_get(pa) >= 2) flags |= PTE_RSW1;
+    if (mappages(newpt, a, PGSIZE, pa, flags) < 0) return -1;
+    kref_inc(pa);
   }
-  // 失败时已挂入 newpt 的页由调用者销毁整个候选空间，未挂入页在上面释放。
+
+  for (uint64 a = 0; a < sz; a += PGSIZE) {
+    pte_t *pte = walk(newpt, a, 0);
+    if (pte && (*pte & PTE_V)) *walk(old, a, 0) = *pte;
+  }
+  sfence_vma();
   return 0;
 }
 
-static uint64 userpa(pagetable_t pt, uint64 va, int write) {
+static pte_t *userpte(pagetable_t pt, uint64 va) {
   if (va >= TRAPFRAME) return 0;
   pte_t *pte = walk(pt, va, 0);
-  int required = PTE_V | PTE_U | PTE_R | (write ? PTE_W : 0);
-  if (!pte || (*pte & required) != (uint)required) return 0;
-  return PTE2PA(*pte) + (va % PGSIZE);
+  uint required = PTE_V | PTE_U | PTE_R;
+  if (!pte || (*pte & required) != required) return 0;
+  return pte;
+}
+
+int cow_alloc(pagetable_t pt, uint64 va) {
+  pte_t *pte = userpte(pt, va);
+  if (!pte) return -1;
+  if (*pte & PTE_W) return 0;
+  if (!(*pte & PTE_COW)) return -1;
+
+  // 当前内核只在用户态抢占，整个分离过程由本 hart 串行执行。
+  uint64 pa = PTE2PA(*pte);
+  uint flags = (PTE_FLAGS(*pte) & ~(PTE_COW | PTE_RSW1)) | PTE_W;
+  uint refs = kref_get(pa);
+  if (!refs) panic("cow_alloc: missing reference");
+  if (refs == 1) {
+    *pte = PA2PTE(pa) | flags;
+    sfence_vma();
+    return 0;
+  }
+
+  uint64 *page = kalloc();
+  if (!page) return -1;
+  const uint64 *old = (const uint64 *)pa;
+  for (uint i = 0; i < PGSIZE / sizeof(*page); i++) page[i] = old[i];
+  *pte = PA2PTE((uint64)page) | flags;
+  sfence_vma();
+  kfree((void *)pa);
+
+  kcow_record_copy();
+  struct proc *p = myproc();
+  if (p && p->pagetable == pt && ++p->cow_copies == LAB5_COW_BUDGET)
+    printf("[cow] pid=%d reached LAB5_COW_BUDGET=%d, downgrade: continue copying\n",
+           p->pid, LAB5_COW_BUDGET);
+  return 0;
 }
 
 int usercheck(pagetable_t pt, uint64 addr, uint64 len, int write) {
   if (addr >= TRAPFRAME || len > TRAPFRAME - addr) return -1;
-  while (len) {
-    if (!userpa(pt, addr, write)) return -1;
-    uint64 n = PGSIZE - addr % PGSIZE;
-    if (n > len) n = len;
-    addr += n;
-    len -= n;
+  if (!len) return 0;
+  uint64 first = PGROUNDDOWN(addr), end = addr + len;
+  for (uint64 a = first; a < end; a += PGSIZE) {
+    pte_t *pte = userpte(pt, a);
+    if (!pte || (write && !(*pte & (PTE_W | PTE_COW)))) return -1;
+  }
+  if (write) {
+    for (uint64 a = first; a < end; a += PGSIZE)
+      if (cow_alloc(pt, a) < 0) return -1;
   }
   return 0;
 }
@@ -222,7 +264,7 @@ static int usercopy(pagetable_t pt, uint64 uaddr, void *buffer, uint64 len, int 
   if (usercheck(pt, uaddr, len, out) < 0) return -1;
   uchar *k = buffer;
   while (len) {
-    uchar *u = (uchar *)userpa(pt, uaddr, out);
+    uchar *u = (uchar *)(PTE2PA(*userpte(pt, uaddr)) + uaddr % PGSIZE);
     uint64 n = PGSIZE - uaddr % PGSIZE;
     if (n > len) n = len;
     for (uint64 i = 0; i < n; i++) {
@@ -239,6 +281,28 @@ static int usercopy(pagetable_t pt, uint64 uaddr, void *buffer, uint64 len, int 
 int copyin(pagetable_t pt, void *dst, uint64 src, uint64 len) {
   return usercopy(pt, src, dst, len, 0);
 }
+
+// 返回含 NUL 的长度，便于调用者分配连续的参数缓冲区。
+int copyinstr(pagetable_t pt, char *dst, uint64 src, uint max) {
+  uint copied = 0;
+  while (max) {
+    pte_t *pte = userpte(pt, src);
+    if (!pte) return -1;
+    uint offset = src % PGSIZE;
+    uint n = PGSIZE - offset;
+    if (n > max) n = max;
+    const char *s = (const char *)(PTE2PA(*pte) + offset);
+    for (uint i = 0; i < n; i++) {
+      char c = s[i];
+      dst[copied++] = c;
+      if (!c) return copied;
+    }
+    src += n;
+    max -= n;
+  }
+  return -1;
+}
+
 int copyout(pagetable_t pt, uint64 dst, const void *src, uint64 len) {
   return usercopy(pt, dst, (void *)src, len, 1);
 }
@@ -293,7 +357,6 @@ void kvminithart(void) {
 }
 
 #ifdef LAB3_SELFTEST
-#include "course_sid.h"
 static void *held[(PHYSTOP - KERNBASE) / PGSIZE];
 static void verify(int condition, const char *what) {
   if (condition) return;
@@ -353,6 +416,37 @@ void vmselftest(void) {
   uvmfree(pt);
   verify(kfreepages() == initial && before < initial, "page-table conservation");
   printf("LAB3-SELFTEST mapping rollback PASS\n");
+
+#ifdef LAB5_SELFTEST
+  pagetable_t parent = kalloc(), failed = kalloc(), child = kalloc();
+  uint64 *page = kalloc(), *last = kalloc();
+  uint64 far = 1UL << PXSHIFT(1);
+  verify(parent && failed && child && page && last, "COW test allocation");
+  *page = 0x2468;
+  verify(mappages(parent, 0, PGSIZE, (uint64)page, PTE_R | PTE_W | PTE_U) == 0 &&
+         mappages(parent, far, PGSIZE, (uint64)last, PTE_R | PTE_W | PTE_U) == 0,
+         "COW test source mappings");
+  pte_t first_entry = *walk(parent, 0, 0), far_entry = *walk(parent, far, 0);
+  while (kfreepages() > 2) held[n++] = kalloc();
+  verify(uvmcopy(parent, failed, far + PGSIZE) < 0 && kref_get((uint64)page) == 2 &&
+         kref_get((uint64)last) == 1 && *walk(parent, 0, 0) == first_entry &&
+         *walk(parent, far, 0) == far_entry, "COW fork rollback before parent commit");
+  uvmfree(failed);
+  verify(kfreepages() == 3 && kshared_count() == 0, "COW fork rollback conservation");
+
+  verify(uvmcopy(parent, child, far + PGSIZE) == 0 && kfreepages() == 0,
+         "COW fault OOM setup");
+  pte_t shared = *walk(child, 0, 0);
+  uint64 copies = kcow_copy_count();
+  verify(cow_alloc(child, 0) == -1 && *walk(child, 0, 0) == shared &&
+         kref_get((uint64)page) == 2 && *page == 0x2468 &&
+         kcow_copy_count() == copies, "COW fault OOM preserves mapping");
+  uvmfree(child);
+  uvmfree(parent);
+  while (n) kfree(held[--n]);
+  verify(kfreepages() == initial && kshared_count() == 0, "COW OOM test conservation");
+  printf("LAB5 OOM PASS: failed fork and COW fault preserve state\n");
+#endif
 }
 #else
 void vmselftest(void) { }

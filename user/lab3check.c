@@ -25,7 +25,8 @@ static void guardtests(void) {
         else zero_bss = *guard;
         exit(99);
       }
-      check(wait(&status) == pid && status == 1, "stack-lower guard must kill");
+      check(wait(&status) == pid && status == (store ? -1 : 1),
+            "stack-lower guard must kill");
     }
   }
   printf("LAB3 guard read/write both pages PASS\n");
@@ -120,8 +121,10 @@ int main(void) {
   check(exec("hi", 0) == -1 && base[0] == 55 && initialized == 37, "exec root OOM");
   check(sbrk(-4 * PGSIZE) != SBRK_ERROR, "release four pages");
   check(exec("hi", 0) == -1 && base[0] == 55, "exec partial-space rollback");
-  check(sbrk(-4 * PGSIZE) != SBRK_ERROR, "release next four pages");
-  check(fork() == -1 && base[0] == 55, "fork partial-copy rollback");
+  // 6 页足以建立 trapframe、根表、高端映射两级表和首个用户映射两级表。
+  // 近 128 MiB 的堆跨多个 2 MiB 区间，后续子叶表仍必然遇到 OOM。
+  check(sbrk(-2 * PGSIZE) != SBRK_ERROR, "release first user page-table pair");
+  check(fork() == -1 && base[0] == 55, "fork partial-mapping rollback");
   uint64 bytes = (uint64)sbrk(0) - (uint64)base;
   check(bytes < 0x7fffffff && sbrk(-(int)bytes) != SBRK_ERROR && sbrk(0) == base,
         "release OOM allocations");

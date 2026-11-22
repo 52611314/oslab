@@ -38,6 +38,10 @@ void main(void) {
     printf("testlong=%s\n", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 
     kinit();
+#ifdef LAB5_SELFTEST
+    kref_selftest();
+    cowfaultselftest();
+#endif
     vmselftest();
     kvminit();
     kvminithart();

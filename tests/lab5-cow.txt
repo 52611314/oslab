@@ -1,0 +1,8 @@
+EXPECT sh>
+SEND hi
+EXPECT hi: user program running
+SEND cowpair
+EXPECT T5-2 copies delta = 2 \(expect 2\)
+EXPECT T5-2 PASS: pair-write exact 2 copies, data isolated
+SEND hi
+EXPECT (?s)T5-2 PASS:.*hi: user program running

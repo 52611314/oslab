@@ -3,67 +3,154 @@
 #include "memlayout.h"
 #include "course_sid.h"
 #include "printf.h"
+#include "spinlock.h"
 #include "kalloc.h"
 
-// 单核：内核入口到返回保持关中断，位图无需另加自旋锁。
-// Lab4 仍只抢占用户态；分配、释放期间不会切换执行流。
-// 以 RAM 起点编号，512 个 64 位字恰好管理 128MiB；1 表示空闲。
 #define RAM_PAGES ((PHYSTOP - KERNBASE) / PGSIZE)
 #define WORDS ((RAM_PAGES + 63) / 64)
-static uint64 available[WORDS];
-static uint64 first, limit, count;
-static uint scanword;
+static struct {
+  struct spinlock lock;
+  uint64 available[WORDS]; // 1 表示空闲。
+  uint16 refcnt[RAM_PAGES];
+  uint64 count, shared, copies;
+  uint scanword;
+} kmem;
+static uint64 first, limit;
 extern char kernel_end[];
 
 #if LAB3_ALLOC_ORDER != 0
 #error "This minimal allocator implements this student's ascending order only"
 #endif
 
-void kinit(void) {
-  // 执行顺序：把 kernel_end 向上按页对齐得到管理起点 first；从 PHYSTOP 扣除个人参数指定的九页得到上限 limit；将空闲页计数清零；逐字清空位图；逐页把管理区间对应位设为空闲并累计页数；将扫描提示定位到首个托管页所在的位图字。
-  first = PGROUNDUP((uint64)kernel_end);
-  limit = PHYSTOP - (uint64)LAB3_MEMCAP_DELTA * PGSIZE;
-  count = 0;
-  for (uint i = 0; i < WORDS; i++) available[i] = 0;
-  for (uint64 pa = first; pa < limit; pa += PGSIZE) {
-    uint i = (pa - KERNBASE) / PGSIZE;
-    available[i / 64] |= 1UL << (i % 64);
-    count++;
-  }
-  scanword = (first - KERNBASE) / PGSIZE / 64;
+static uint page_index(uint64 pa) {
+  if (pa % PGSIZE || pa < first || pa >= limit) panic("kref: invalid page");
+  return (pa - KERNBASE) / PGSIZE;
 }
 
-uint64 kfreepages(void) { return count; }
+static void fill_page(void *page, uint64 pattern) {
+  uint64 *words = page;
+  for (uint i = 0; i < PGSIZE / sizeof(*words); i++) words[i] = pattern;
+}
+
+void kinit(void) {
+  initlock(&kmem.lock, "kmem");
+  first = PGROUNDUP((uint64)kernel_end);
+  limit = PHYSTOP - (uint64)LAB3_MEMCAP_DELTA * PGSIZE;
+  // 启动时直接入池，引用已经由 BSS 初始化为 0。
+  for (uint64 pa = first; pa < limit; pa += PGSIZE) {
+    uint i = page_index(pa);
+    kmem.available[i / 64] |= 1UL << (i % 64);
+    kmem.count++;
+  }
+  kmem.scanword = (first - KERNBASE) / PGSIZE / 64;
+}
+
+uint64 kfreepages(void) {
+  acquire(&kmem.lock);
+  uint64 count = kmem.count;
+  release(&kmem.lock);
+  return count;
+}
+
 uint64 kmanaged_start(void) { return first; }
 
 void *kalloc(void) {
-  // 执行顺序：如果没有空闲页则返回空指针；从扫描提示开始跳过没有空闲位的位图字；定义字内位号并从零开始；读取当前位图字；寻找其中最低的空闲位；清除此位表示该页已占用；空闲页计数减一；由字号和位号计算物理页地址；逐字清零整个物理页；返回该页地址。
-  if (!count) return 0; // 正常耗尽不是内核错误。
-  while (scanword < WORDS && !available[scanword]) scanword++;
+  acquire(&kmem.lock);
+  if (!kmem.count) {
+    release(&kmem.lock);
+    return 0;
+  }
+  while (!kmem.available[kmem.scanword]) kmem.scanword++;
+  uint64 bits = kmem.available[kmem.scanword];
   uint bit = 0;
-  uint64 bits = available[scanword];
   while (!(bits & (1UL << bit))) bit++;
-  available[scanword] &= ~(1UL << bit);
-  count--;
-  uint64 pa = KERNBASE + ((uint64)scanword * 64 + bit) * PGSIZE;
-  // 新进程不能看到前一所有者的数据；页表也要求初始无效。
-  for (uint64 *p = (uint64 *)pa; p < (uint64 *)(pa + PGSIZE); p++) *p = 0;
-  return (void *)pa;
+  uint i = kmem.scanword * 64 + bit;
+  kmem.available[i / 64] &= ~(1UL << bit);
+  kmem.refcnt[i] = 1;
+  kmem.count--;
+  release(&kmem.lock);
+
+  void *page = (void *)(KERNBASE + (uint64)i * PGSIZE);
+  fill_page(page, 0);
+  return page;
 }
 
 void kfree(void *page) {
-  // 执行顺序：把待释放指针转换为物理地址 pa；计算该物理页相对 RAM 起点的页号 i；如果地址未对齐、超出管理区间或已经空闲则打印错误并停机；逐字向整页填充 0x01 以暴露悬挂引用；将对应位设置为空闲；如果该页位于扫描提示之前则下调扫描提示；空闲页计数加一。
-  uint64 pa = (uint64)page;
-  uint i = (pa - KERNBASE) / PGSIZE;
-  if (pa % PGSIZE || pa < first || pa >= limit ||
-      (available[i / 64] & (1UL << (i % 64)))) {
-    printf("kfree: invalid or duplicate page 0x%x\n", pa);
-    for (;;) asm volatile("wfi");
+  uint i = page_index((uint64)page);
+  acquire(&kmem.lock);
+  if (!kmem.refcnt[i]) panic("kfree: refcnt underflow");
+  uint remaining = --kmem.refcnt[i];
+  if (remaining == 1) kmem.shared--;
+  if (!remaining) {
+    // 持锁毒化后才公布空闲位，其他引用仍在时保留原始数据。
+    fill_page(page, 0x5a5a5a5a5a5a5a5aUL);
+    kmem.available[i / 64] |= 1UL << (i % 64);
+    if (i / 64 < kmem.scanword) kmem.scanword = i / 64;
+    kmem.count++;
   }
-  // 悬挂引用更易暴露；分配时仍会重新清零。
-  for (uint64 *p = page; p < (uint64 *)(pa + PGSIZE); p++)
-    *p = 0x0101010101010101UL;
-  available[i / 64] |= 1UL << (i % 64);
-  if (i / 64 < scanword) scanword = i / 64;
-  count++;
+  release(&kmem.lock);
 }
+
+void kref_inc(uint64 pa) {
+  uint i = page_index(pa);
+  acquire(&kmem.lock);
+  uint refs = kmem.refcnt[i];
+  if (!refs || refs == 0xffff) panic("kref_inc: invalid count");
+  if (refs == 1) kmem.shared++;
+  kmem.refcnt[i]++;
+  release(&kmem.lock);
+}
+
+uint kref_get(uint64 pa) {
+  uint i = page_index(pa);
+  acquire(&kmem.lock);
+  uint refs = kmem.refcnt[i];
+  release(&kmem.lock);
+  return refs;
+}
+
+uint64 kshared_count(void) {
+  acquire(&kmem.lock);
+  uint64 shared = kmem.shared;
+  release(&kmem.lock);
+  return shared;
+}
+
+uint64 kcow_copy_count(void) {
+  acquire(&kmem.lock);
+  uint64 copies = kmem.copies;
+  release(&kmem.lock);
+  return copies;
+}
+
+void kcow_record_copy(void) {
+  acquire(&kmem.lock);
+  kmem.copies++;
+  release(&kmem.lock);
+}
+
+#ifdef LAB5_SELFTEST
+void kref_selftest(void) {
+  uint64 free0 = kfreepages();
+  volatile uint64 *page = kalloc();
+  uint64 pa = (uint64)page;
+  if (!page || kref_get(pa) != 1 || kshared_count() != 0)
+    panic("LAB5 refcount allocation");
+  page[0] = 0x12345678;
+  kref_inc(pa);
+  if (kref_get(pa) != 2 || kshared_count() != 1) panic("LAB5 refcount share");
+  kref_inc(pa);
+  if (kref_get(pa) != 3 || kshared_count() != 1) panic("LAB5 refcount third");
+  kfree((void *)pa);
+  if (kref_get(pa) != 2 || kshared_count() != 1 || page[0] != 0x12345678)
+    panic("LAB5 refcount release to two");
+  kfree((void *)pa);
+  if (kref_get(pa) != 1 || kshared_count() != 0 || page[0] != 0x12345678)
+    panic("LAB5 refcount release to one");
+  kfree((void *)pa);
+  if (kref_get(pa) != 0 || kfreepages() != free0 || kshared_count() != 0 ||
+      page[0] != 0x5a5a5a5a5a5a5a5aUL)
+    panic("LAB5 refcount final release");
+  printf("LAB5 KREF PASS: 1 -> 2 -> 3 -> 2 -> 1 -> 0\n");
+}
+#endif

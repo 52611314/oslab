@@ -2,6 +2,7 @@
 #include "riscv.h"
 #include "memlayout.h"
 #include "course_sid.h"
+#include "param.h"
 #include "proc.h"
 #include "printf.h"
 #include "kalloc.h"
@@ -89,8 +90,8 @@ void clocktick(void) {
   release(&tickslock);
 }
 
-int procexec(const char *name) {
-  // 执行顺序：定义指向内嵌程序表首项的 row；按名称遍历原 ABI 程序表并定位镜像；如果没有找到程序则返回 -1；定义独立 ELF 元数据指针 meta；按名称查找真实入口和段边界；计算平铺镜像字节数；如果元数据、入口或空间上限不合法则返回 -1；创建暂时复用私有 trapframe 的候选用户页表；如果候选根表创建失败则返回 -1；将程序含 BSS 的末端向上页对齐；逐页按代码 RXU、只读数据 RU、数据 RWU 分配并复制镜像字节，任一步失败转至统一回滚；跳过个人参数指定的两个 guard 页计算用户栈底；如果用户栈页分配失败则转至统一回滚；保存旧页表；提交新页表；把栈顶同时设为初始堆起点和当前堆边界；清零私有用户寄存器现场；设置真实用户入口；设置用户栈指针；销毁旧用户空间；返回 0 表示替换成功；失败分支销毁候选用户空间；返回 -1 并保留旧页表、堆边界和寄存器现场。
+int procexec(const char *name, const char *const argv[], uint argc) {
+  struct proc *p = current;
   uint64 *row = _uprog_table;
   while (row[0] && row[1]) {
     if (same(name, (char *)(row + 2))) break;
@@ -105,7 +106,7 @@ int procexec(const char *name) {
       meta->memsize >= TRAPFRAME - (LAB3_GUARD_PAGES + 1) * PGSIZE) return -1;
 
   // 先建立候选空间；复用本进程的 trapframe 物理页，但此时不修改它。
-  pagetable_t pt = uvmcreate(current->tf);
+  pagetable_t pt = uvmcreate(p->tf);
   if (!pt) return -1;
   uint64 program_end = PGROUNDUP(meta->memsize);
   for (uint64 a = 0; a < program_end; a += PGSIZE) {
@@ -119,16 +120,35 @@ int procexec(const char *name) {
     if (n) copy((void *)PTE2PA(*walk(pt, a, 0)), (void *)(row[0] + a), n);
   }
   uint64 stackbase = program_end + LAB3_GUARD_PAGES * PGSIZE;
-  if (uvmalloc(pt, stackbase, stackbase + PGSIZE, PTE_R | PTE_W | PTE_U) < 0) goto fail;
+  uint64 stacktop = stackbase + PGSIZE;
+  if (uvmalloc(pt, stackbase, stacktop, PTE_R | PTE_W | PTE_U) < 0) goto fail;
 
-  pagetable_t old = current->pagetable;
-  current->pagetable = pt;
-  current->heapbase = current->sz = stackbase + PGSIZE;
-  zero(current->tf, sizeof(*current->tf));
-  current->tf->epc = meta->entry;
-  current->tf->sp = current->sz;
+  uint64 sp = stacktop;
+  uint64 ustack[MAXARG + 1];
+  for (uint i = 0; i < argc; i++) {
+    uint len = 0;
+    while (argv[i][len++]) {}
+    if (len > sp - stackbase) goto fail;
+    sp = (sp - len) & ~15UL;
+    if (copyout(pt, sp, argv[i], len) < 0) goto fail;
+    ustack[i] = sp;
+  }
+  ustack[argc] = 0;
+  uint bytes = (argc + 1) * sizeof(ustack[0]);
+  if (bytes > sp - stackbase) goto fail;
+  sp = (sp - bytes) & ~15UL;
+  if (copyout(pt, sp, ustack, bytes) < 0) goto fail;
+
+  // 在参数栈装配成功后才使候选空间和寄存器生效。
+  pagetable_t old = p->pagetable;
+  p->pagetable = pt;
+  p->heapbase = p->sz = stacktop;
+  zero(p->tf, sizeof(*p->tf));
+  p->tf->epc = meta->entry;
+  p->tf->sp = sp;
+  p->tf->a1 = sp;
   uvmfree(old);
-  return 0;
+  return argc;
 fail:
   uvmfree(pt);
   return -1;
@@ -136,14 +156,14 @@ fail:
 
 void userinit(void) {
   current = allocproc();
-  if (!current || procexec("sh") < 0) panic("load sh");
+  if (!current || procexec("sh", 0, 0) < 0) panic("load sh");
   dump_pagetable(current->pagetable);
   current->ready_since = ticks;
   current->state = RUNNABLE;
   release(&current->lock);
 #ifdef LAB3_BOOT_SPIN
   current = allocproc();
-  if (!current || procexec("spin") < 0) panic("load spin");
+  if (!current || procexec("spin", 0, 0) < 0) panic("load spin");
   current->ready_since = ticks;
   current->state = RUNNABLE;
   release(&current->lock);
@@ -316,6 +336,19 @@ int procwait(uint64 status) {
     procsleep(p, &wait_lock);
   }
 }
+int prockilled(struct proc *p) {
+  acquire(&p->lock);
+  int killed = p->killed;
+  release(&p->lock);
+  return killed;
+}
+
+void procsetkilled(struct proc *p) {
+  acquire(&p->lock);
+  p->killed = 1;
+  release(&p->lock);
+}
+
 void procexit(int status) {
   struct proc *p = myproc();
   acquire(&wait_lock);

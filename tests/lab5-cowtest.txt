@@ -1,0 +1,17 @@
+EXPECT sh>
+SEND cowtest
+EXPECT COWTEST PASS: repeated single-page COW
+EXPECT COWTEST PASS: four children reaped, shared=0
+EXPECT COWTEST PASS: read-only code store killed
+EXPECT \[cow\] pid=[0-9]+ reached LAB5_COW_BUDGET=185, downgrade: continue copying
+EXPECT COWTEST PASS: wrote 190 shared pages past budget 185
+EXPECT (?m)^CROSS-ARGV\r?$
+EXPECT T5-3 PASS: argc=2 argv\[0\]=echo aligned
+EXPECT COWTEST PASS: exec argument and rollback checks
+EXPECT COWTEST ALL PASS
+SEND cowtest uart
+EXPECT COWTEST UART ready
+SEND COW-UART
+EXPECT COWTEST PASS: kernel read isolated the COW buffer
+SEND hi
+EXPECT (?s)kernel read isolated the COW buffer.*hi: user program running

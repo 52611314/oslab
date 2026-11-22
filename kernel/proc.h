@@ -32,6 +32,8 @@ struct proc {
 
   enum procstate state;       // 生命周期状态，由调度、睡眠、唤醒和退出代码更新。
   int pid, status;            // 进程编号与退出码。
+  int killed;                // 由进程锁保护，返回用户态前处理。
+  uint64 cow_copies;         // 仅当前进程更新，按进程生命周期累计。
   struct proc *parent;        // 父进程，供 wait/exit 配合使用。
   void *chan;                // 等待事件标识，相同地址代表同一事件。
   struct context context;    // 该进程的内核函数执行现场。
@@ -45,9 +47,14 @@ void userinit(void);
 void scheduler(void) __attribute__((noreturn));
 struct proc *myproc(void);
 int procfork(void);
-int procexec(const char *name);
+int procexec(const char *name, const char *const argv[], uint argc);
 int procwait(uint64 status);
 void procexit(int status) __attribute__((noreturn));
+int prockilled(struct proc *p);
+void procsetkilled(struct proc *p);
+#ifdef LAB5_SELFTEST
+void cowfaultselftest(void);
+#endif
 void procsleep(void *chan, struct spinlock *lk);
 void sched(void);
 int procpause(int n);

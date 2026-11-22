@@ -1,0 +1,16 @@
+EXPECT sh>
+SEND echo hi
+EXPECT (?m)^hi\r?$
+EXPECT T5-3 PASS: argc=2 argv\[0\]=echo aligned
+SEND echo alpha   beta
+EXPECT (?m)^alpha beta\r?$
+EXPECT T5-3 PASS: argc=3 argv\[0\]=echo aligned
+SEND zerocopy
+EXPECT hi: user program running
+EXPECT T5-1 copies: [0-9]+ -> [0-9]+ \(delta [012]\)
+EXPECT T5-1 PASS: fork-immediately-exec ~zero copy
+SEND cowpair
+EXPECT T5-2 copies delta = 2 \(expect 2\)
+EXPECT T5-2 PASS: pair-write exact 2 copies, data isolated
+SEND echo after
+EXPECT (?s)T5-2 PASS:.*\nafter\r?\nT5-3 PASS: argc=2 argv\[0\]=echo aligned

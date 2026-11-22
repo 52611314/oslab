@@ -1,0 +1,5 @@
+EXPECT LAB5 KREF PASS: 1 -> 2 -> 3 -> 2 -> 1 -> 0
+EXPECT LAB5 PTE/KILL PASS: third reference, semantics=1, exclusive reuse
+EXPECT sh>
+SEND hi
+EXPECT hi: user program running

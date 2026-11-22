@@ -1,0 +1,8 @@
+EXPECT LAB5 KREF PASS:
+EXPECT LAB5 PTE/KILL PASS:
+EXPECT LAB3-SELFTEST allocator PASS
+EXPECT LAB3-SELFTEST mapping rollback PASS
+EXPECT LAB5 OOM PASS: failed fork and COW fault preserve state
+EXPECT sh>
+SEND hi
+EXPECT hi: user program running
