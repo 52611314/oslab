@@ -40,7 +40,7 @@ kernel/kernel: $(OBJS) kernel/kernel.ld
 # 复用课程构建规则；下方补全最终 UPROGS 的镜像依赖。
 include Makefile.upgrade
 UPROGS += badecall bufstorm badaccess memcap lab3check bench lottery_test stride_test alt priority_test lab4check
-UPROGS += zerocopy cowpair echo cowtest
+UPROGS += zerocopy cowpair echo cowtest vmtest
 
 .PHONY: FORCE
 FORCE:

@@ -80,6 +80,7 @@ a0 = 2
 make -j4 kernel
 python3 support/inject_uart.py --tree . --script tests/lab5-official.txt --log tests/lab5-official.log
 python3 support/inject_uart.py --tree . --script tests/lab5-cowtest.txt --log tests/lab5-cowtest.log
+python3 support/inject_uart.py --tree . --script tests/lab5-vmtest.txt --log tests/lab5-vmtest.log
 make -j4 LAB3_SELFTEST=1 LAB5_SELFTEST=1 kernel
 python3 support/inject_uart.py --tree . --script tests/lab5-oom.txt --log tests/lab5-oom.log
 make -j4 kernel
@@ -92,10 +93,12 @@ make -j4 kernel
 | `zerocopy` | `T5-1 PASS`，实测增量 `1`。 |
 | `cowpair` | `T5-2 PASS`，实测增量 `2`。 |
 | `echo hi` | 输出 `hi` 与 `T5-3 PASS: argc=2 argv[0]=echo aligned`。多参数及连续命令也通过。 |
-| `cowtest` | 单页反复隔离、四子进程回收、只读代码写保护、跨页 `argv`、非法指针和栈溢出回滚均通过。进程写完 190 个共享页，185 次处出现一次告警。`cowtest uart` 通过内核写共享输入缓冲的隔离检查。 |
+| `cowtest` | 单页用例让父子交替先写，在同一轮内各自写入并核对隔离和回收。另检查四子进程回收、只读代码写保护、跨页 `argv`、非法指针和栈溢出。配额用例写 190 个共享页，在第 185 次复制告警一次。`cowtest uart` 检查内核写入共享输入缓冲的隔离。 |
 | 内核自测 | 引用按 `1 → 2 → 3 → 2 → 1 → 0` 守恒。三路共享标记、独占恢复和预置 `killed` 时完成一次复制均通过。子表构建遇 OOM 保持父 PTE，COW 缺页遇 OOM 保持映射、引用和复制计数。详见 `tests/lab5-oom.log`。 |
 | Lab4 回归 | ID 9 优先级与老化检查通过。同一会话连续五次 bench 均通过，每轮并发回收 8 个子进程。详见 `tests/lab5-lab4-policy.log` 和 `tests/lab5-lab4-stress.log`。 |
 | Lab3 回归 | `badaccess` 两项通过。`memcap` 在 2034 个 64 KiB 分配后按预期报错，已有页可用。自有 `lab3check` 全部通过，连续 16 次回收时空闲页数均为 32544，回收整个测试进程后回到 32555。页表导出通过。详见 `tests/lab5-lab3-official.log`、`tests/lab5-lab3-check.log` 和 `tests/lab5-dump.log`。 |
 | Lab2 回归 | `storm.txt` 的 13 项断言全部通过，覆盖 Banner、未知系统调用、字符流、连续命令和输入溢出。详见 `tests/lab5-lab2.log`。 |
 
-本地 Lab3 增量包提供的用户态程序为 `badaccess` 和 `memcap`。`vmtest` 对应的页表、非法地址与回滚验证由 `vmselftest()`、`lab3check` 和页表导出会话完成。预置 `killed` 的顺序由内核自测调用与正式缺页路径共用的处理函数验证。
+Lab3 增量包提供 `badaccess` 和 `memcap`。本工程补写 `vmtest` 以落实 Lab5 要求的同名回归命令，可直接从 Shell 运行。它检查堆跨页访问、收缩后撤销映射、两页栈下保护区及特殊页权限。低内存回滚由 `vmselftest()` 和 `lab3check` 覆盖。预置 `killed` 的顺序由内核自测调用与正式缺页路径共用的处理函数验证。
+
+复核版本将 `pmc` 的处理提取为 `sys_pmc()`，由现有系统调用分发器按 26 号调用。修订后的 `vmtest` 与 `cowtest` 均通过。复测 `zerocopy` 和 `cowpair` 的复制增量仍为 1 和 2，`echo hi` 的参数校验、内存耗尽回滚及 Lab4 调度回归也通过。复测串口输出保存在工程的 `tests/lab5-review-*.log`。

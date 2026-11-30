@@ -20,6 +20,15 @@ static uint64 argaddr(int n) {
   }
 }
 static int argint(int n) { return (int)argaddr(n); }
+
+static long sys_pmc(void) {
+  switch (argint(0)) {
+  case 0: return kcow_copy_count();
+  case 1: return kshared_count();
+  default: return -1;
+  }
+}
+
 static int sys_exec(struct proc *p) {
   char name[64];
   if (copyinstr(p->pagetable, name, argaddr(0), sizeof(name)) < 0) return -1;
@@ -67,12 +76,7 @@ void syscall(void) {
   case SYS_schedstat: result = procschedstat(argint(0), argaddr(1), argaddr(2)); break;
   case SYS_time_rdtime: result = r_time(); break;
   case SYS_setickets: result = procsetickets(argint(0)); break;
-  case SYS_pmc:
-    switch (argint(0)) {
-    case 0: result = kcow_copy_count(); break;
-    case 1: result = kshared_count(); break;
-    }
-    break;
+  case SYS_pmc: result = sys_pmc(); break;
   case SYS_getpid: result = p->pid; break;
   case SYS_sbrk:
     if (argint(1) == SBRK_EAGER || argint(1) == SBRK_LAZY)

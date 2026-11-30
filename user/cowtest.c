@@ -15,19 +15,26 @@ static void check(int ok, const char *what) {
 
 static void single_page(volatile uchar *page) {
   for (int round = 0; round < 4; round++) {
-    *page = 10 + round; // 前一个子进程回收后，父页可原地恢复。
+    int child_first = round % 2;
+    *page = 10 + round;
     uint64 before = pmc(0);
     int pid = fork(), status;
     check(pid >= 0, "single-page fork");
     if (!pid) {
+      if (!child_first) pause(2); // 偶数轮先让父进程写。
       check(*page == 10 + round, "single-page inherited data");
       *page = 20 + round;
       check(*page == 20 + round, "single-page child write");
       exit(0);
     }
-    check(wait(&status) == pid && status == 0, "single-page child exit");
-    check(*page == 10 + round && pmc(0) > before && pmc(1) == 0,
-          "single-page isolation and release");
+    if (child_first)
+      check(wait(&status) == pid && status == 0, "single-page child writes first");
+    check(*page == 10 + round, "single-page parent retained inherited data");
+    *page = 30 + round;
+    if (!child_first)
+      check(wait(&status) == pid && status == 0, "single-page parent writes first");
+    check(*page == 30 + round && pmc(0) > before && pmc(1) == 0,
+          "single-page alternating writes and release");
   }
   printf("COWTEST PASS: repeated single-page COW\n");
 }

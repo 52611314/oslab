@@ -1,0 +1,5 @@
+EXPECT sh>
+SEND vmtest
+EXPECT VMTEST PASS: heap boundaries, guard pages and mapping permissions
+SEND hi
+EXPECT (?s)VMTEST PASS:.*hi: user program running
