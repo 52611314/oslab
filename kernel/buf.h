@@ -9,7 +9,7 @@ struct buf {
   uint dev, blockno, refcnt;
   uint64 seq;
   struct sleeplock lock;
-  uchar data[BSIZE];
+  uchar data[BSIZE] __attribute__((aligned(8)));
 };
 
 #endif

@@ -110,3 +110,16 @@ int consoleread(uint64 dst, int n) {
     release(&input.lock);
     return copied;
 }
+
+int consolewrite(uint64 src, int n) {
+    char buffer[128];
+    int copied = 0;
+    while (copied < n) {
+        int count = n - copied;
+        if (count > (int)sizeof buffer) count = sizeof buffer;
+        if (copyin(myproc()->pagetable, buffer, src + copied, count) < 0) break;
+        for (int i = 0; i < count; i++) consoleputc(buffer[i]);
+        copied += count;
+    }
+    return copied == n ? n : -1;
+}

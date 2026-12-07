@@ -3,6 +3,7 @@
 #include "riscv.h"
 #include "lab2.h"
 #include "defs.h"
+#include "param.h"
 
 struct trapframe {
   uint64 kernel_satp, kernel_sp, kernel_trap, epc, kernel_hartid;
@@ -37,6 +38,9 @@ struct proc {
   struct proc *parent;        // 父进程，供 wait/exit 配合使用。
   void *chan;                // 等待事件标识，相同地址代表同一事件。
   struct context context;    // 该进程的内核函数执行现场。
+  struct file *ofile[NOFILE];
+  struct inode *cwd;
+  const char *boot_path;
   struct trapframe *tf;      // 独立物理页，经 TRAPFRAME 映射给跳板（无 U）。
   pagetable_t pagetable;     // 独立用户页表，内核经物理恒等映射访问。
   uint64 heapbase, sz;       // 初始堆起点与当前字节边界，收缩不得越过 heapbase。

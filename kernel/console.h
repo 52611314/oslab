@@ -7,4 +7,5 @@ void uartputc_sync(char c);
 void consoleintr(void);
 // read(0, ...) 的实现：无输入时睡眠，有输入时复制就绪数据。
 int consoleread(uint64 dst, int n);
+int consolewrite(uint64 src, int n);
 #endif

@@ -7,7 +7,9 @@
 #include "printf.h"
 #include "kalloc.h"
 #include "vmm.h"
-#include "user_meta.h"
+#include "elf.h"
+#include "file.h"
+#include "stat.h"
 
 // shell + bench 父进程 + 八个子进程：官方并发测试所需的最小槽数。
 #if LAB4_POLICY_ID != 9
@@ -20,29 +22,18 @@ static struct spinlock wait_lock, tickslock;
 volatile uint64 ticks;
 #define current (mycpu()->proc)
 static int rr_idx = -1;
-static void forkret(void) { release(&myproc()->lock); usertrapret(); }
+static void forkret(void);
 struct cpu *mycpu(void) {
   if (intr_get()) panic("mycpu interrupts");
   return &cpus[0];
 }
 
 static int nextpid = 1;
-extern uint64 _uprog_table[];
 
-static void copy(void *dst, const void *src, uint64 n) {
-  uchar *d = dst;
-  const uchar *s = src;
-  while (n--) *d++ = *s++;
-}
 static void zero(void *dst, uint64 n) {
   uchar *d = dst;
   while (n--) *d++ = 0;
 }
-static int same(const char *a, const char *b) {
-  while (*a && *a == *b) { a++; b++; }
-  return *a == *b;
-}
-
 // 只能由非该进程的内核栈调用。trapframe 不由 uvmfree 重复释放。
 static void freeproc(struct proc *p) {
   if (!holding(&p->lock)) panic("freeproc lock");
@@ -90,35 +81,81 @@ void clocktick(void) {
   release(&tickslock);
 }
 
-int procexec(const char *name, const char *const argv[], uint argc) {
-  struct proc *p = current;
-  uint64 *row = _uprog_table;
-  while (row[0] && row[1]) {
-    if (same(name, (char *)(row + 2))) break;
-    row = (uint64 *)((row[1] + 7) & ~7UL);
-  }
-  if (!row[0] || !row[1]) return -1;
-  const struct usermeta *meta = 0;
-  for (uint i = 0; i < sizeof(user_meta) / sizeof(user_meta[0]); i++)
-    if (same(name, user_meta[i].name)) { meta = &user_meta[i]; break; }
-  uint64 size = row[1] - row[0];
-  if (!meta || size > meta->bss_start || meta->entry >= meta->text_end ||
-      meta->memsize >= TRAPFRAME - (LAB3_GUARD_PAGES + 1) * PGSIZE) return -1;
+// The candidate page table is inactive. Read segments into its physical
+// pages so executable text can be mapped read-only from the start.
+static int load_elf(struct inode *ip, pagetable_t pt, uint64 *entry,
+                    uint64 *program_end) {
+  struct elfhdr elf;
+  if (ip->type != T_FILE ||
+      readi(ip, 0, (uint64)&elf, 0, sizeof elf) != sizeof elf ||
+      elf.magic != ELF_MAGIC || elf.elf[0] != 2 || elf.elf[1] != 1 ||
+      elf.machine != 243 || elf.type != 2 || elf.phentsize != sizeof(struct proghdr) ||
+      elf.phoff > ip->size || elf.phnum > (ip->size - elf.phoff) / sizeof(struct proghdr))
+    return -1;
 
-  // 先建立候选空间；复用本进程的 trapframe 物理页，但此时不修改它。
-  pagetable_t pt = uvmcreate(p->tf);
-  if (!pt) return -1;
-  uint64 program_end = PGROUNDUP(meta->memsize);
-  for (uint64 a = 0; a < program_end; a += PGSIZE) {
-    int perm = PTE_R | PTE_U;
-    if (a < PGROUNDUP(meta->text_end)) perm |= PTE_X;
-    else if (a >= meta->rw_start) perm |= PTE_W;
-    if (uvmalloc(pt, a, a + PGSIZE, perm) < 0) goto fail;
-    // 装载器在未运行的候选空间中经恒等映射写物理页，不借用 copyout 绕过代码保护。
-    uint64 n = a < size ? size - a : 0;
-    if (n > PGSIZE) n = PGSIZE;
-    if (n) copy((void *)PTE2PA(*walk(pt, a, 0)), (void *)(row[0] + a), n);
+  uint64 limit = TRAPFRAME - (LAB3_GUARD_PAGES + 1) * PGSIZE;
+  int executable_entry = 0;
+  uint64 end = 0;
+  for (uint i = 0; i < elf.phnum; i++) {
+    struct proghdr ph;
+    if (readi(ip, 0, (uint64)&ph, elf.phoff + i * sizeof ph, sizeof ph) != sizeof ph)
+      return -1;
+    if (ph.type != ELF_PROG_LOAD)
+      continue;
+    if (ph.filesz > ph.memsz || ph.off > ip->size || ph.filesz > ip->size - ph.off)
+      return -1;
+    if (!ph.memsz)
+      continue;
+    if (ph.vaddr % PGSIZE || ph.vaddr < PGROUNDUP(end) ||
+        ph.vaddr >= limit || ph.memsz > limit - ph.vaddr ||
+        !(ph.flags & ELF_PROG_FLAG_READ) ||
+        ((ph.flags & ELF_PROG_FLAG_EXEC) && (ph.flags & ELF_PROG_FLAG_WRITE)))
+      return -1;
+
+    int perm = PTE_U | PTE_R;
+    if (ph.flags & ELF_PROG_FLAG_WRITE) perm |= PTE_W;
+    if (ph.flags & ELF_PROG_FLAG_EXEC) perm |= PTE_X;
+    end = ph.vaddr + ph.memsz;
+    if (uvmalloc(pt, ph.vaddr, end, perm) < 0)
+      return -1;
+    for (uint64 off = 0; off < ph.filesz; off += PGSIZE) {
+      uint n = ph.filesz - off > PGSIZE ? PGSIZE : ph.filesz - off;
+      uint64 pa = PTE2PA(*walk(pt, ph.vaddr + off, 0));
+      if (readi(ip, 0, pa, ph.off + off, n) != (int)n)
+        return -1;
+    }
+    if ((perm & PTE_X) && elf.entry >= ph.vaddr && elf.entry - ph.vaddr < ph.filesz)
+      executable_entry = 1;
   }
+  if (!executable_entry)
+    return -1;
+  *entry = elf.entry;
+  *program_end = PGROUNDUP(end);
+  return 0;
+}
+
+int procexec(const char *name, const char *const argv[], uint argc) {
+  if (argc > MAXARG)
+    return -1;
+  struct proc *p = myproc();
+  pagetable_t pt = uvmcreate(p->tf);
+  if (!pt)
+    return -1;
+  uint64 entry, program_end;
+
+  begin_op();
+  struct inode *ip = namei(name);
+  if (!ip) {
+    end_op();
+    goto fail;
+  }
+  ilock(ip);
+  int loaded = load_elf(ip, pt, &entry, &program_end);
+  iunlockput(ip);
+  end_op();
+  if (loaded < 0)
+    goto fail;
+
   uint64 stackbase = program_end + LAB3_GUARD_PAGES * PGSIZE;
   uint64 stacktop = stackbase + PGSIZE;
   if (uvmalloc(pt, stackbase, stacktop, PTE_R | PTE_W | PTE_U) < 0) goto fail;
@@ -144,7 +181,7 @@ int procexec(const char *name, const char *const argv[], uint argc) {
   p->pagetable = pt;
   p->heapbase = p->sz = stacktop;
   zero(p->tf, sizeof(*p->tf));
-  p->tf->epc = meta->entry;
+  p->tf->epc = entry;
   p->tf->sp = sp;
   p->tf->a1 = sp;
   uvmfree(old);
@@ -154,24 +191,74 @@ fail:
   return -1;
 }
 
+static void publish_boot_proc(struct proc *p, const char *path) {
+  p->boot_path = path;
+  p->ready_since = ticks;
+  p->state = RUNNABLE;
+  release(&p->lock);
+}
+
 void userinit(void) {
-  current = allocproc();
-  if (!current || procexec("sh", 0, 0) < 0) panic("load sh");
-  dump_pagetable(current->pagetable);
-  current->ready_since = ticks;
-  current->state = RUNNABLE;
-  release(&current->lock);
+  struct proc *p = allocproc();
+  if (!p)
+    panic("userinit: allocproc");
+  publish_boot_proc(p, "/sh");
+}
+
+static void forkret(void) {
+  static int first = 1;
+  struct proc *p = myproc();
+  release(&p->lock);
+  if (!p->boot_path)
+    usertrapret();
+  intr_on();
+
+  if (first) {
+    first = 0;
+#ifdef LAB6_SELFTEST
+    uint scratch = bio_selftest(ROOTDEV);
+#endif
+    fsinit(ROOTDEV);
+#ifdef LAB6_SELFTEST
+    log_selftest(scratch);
+#endif
+    begin_op();
+    p->cwd = namei("/");
+    end_op();
+    if (!p->cwd)
+      panic("forkret: root directory");
+    struct file *in = filealloc(), *out = filealloc();
+    if (!in || !out)
+      panic("forkret: console");
+    in->type = out->type = FD_DEVICE;
+    in->major = out->major = CONSOLE;
+    in->readable = out->writable = 1;
+    p->ofile[0] = in;
+    p->ofile[1] = out;
+    p->ofile[2] = filedup(out);
+
+    if (procexec(p->boot_path, 0, 0) < 0)
+      panic("load /sh");
+    p->boot_path = 0;
+    dump_pagetable(p->pagetable);
 #ifdef LAB3_BOOT_SPIN
-  current = allocproc();
-  if (!current || procexec("spin", 0, 0) < 0) panic("load spin");
-  current->ready_since = ticks;
-  current->state = RUNNABLE;
-  release(&current->lock);
+    struct proc *spin = allocproc();
+    if (!spin)
+      panic("allocate /spin");
+    spin->cwd = idup(p->cwd);
+    for (int fd = 0; fd < 3; fd++)
+      spin->ofile[fd] = filedup(p->ofile[fd]);
+    publish_boot_proc(spin, "/spin");
 #endif
 #ifdef LAB3_SELFTEST
-  printf("LAB3-READY free=%lu\n", kfreepages());
+    printf("LAB3-READY free=%lu\n", kfreepages());
 #endif
-  current = 0;
+  } else {
+    if (procexec(p->boot_path, 0, 0) < 0)
+      panic("load boot program");
+    p->boot_path = 0;
+  }
+  usertrapret();
 }
 void scheduler(void) {
   struct cpu *c = mycpu();
@@ -299,6 +386,10 @@ int procfork(void) {
   child->tf->a0 = 0;
   child->tickets = parent->tickets;
   child->base_priority = parent->base_priority;
+  for (int fd = 0; fd < NOFILE; fd++)
+    if (parent->ofile[fd])
+      child->ofile[fd] = filedup(parent->ofile[fd]);
+  child->cwd = idup(parent->cwd);
   int pid = child->pid;
   release(&child->lock);
   acquire(&wait_lock);
@@ -355,6 +446,18 @@ void procsetkilled(struct proc *p) {
 
 void procexit(int status) {
   struct proc *p = myproc();
+  // Close files and release cwd while this process can still sleep.
+  for (int fd = 0; fd < NOFILE; fd++) {
+    struct file *f = p->ofile[fd];
+    if (f) {
+      p->ofile[fd] = 0;
+      fileclose(f);
+    }
+  }
+  begin_op();
+  iput(p->cwd);
+  p->cwd = 0;
+  end_op();
   acquire(&wait_lock);
   for (int i = 0; i < NPROC_MIN; i++)
     if (procs[i].parent == p) procs[i].parent = 0;

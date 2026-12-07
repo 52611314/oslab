@@ -1,0 +1,21 @@
+QEMU virt / 1 hart / 128 MiB
+make qemu PASS: booted disk /sh
+FSTEST bitmap PASS: disk allocation exactly restored
+FSTEST PASS: 16 KiB read/write and indirect block release
+FSTEST PASS: hard links, dup and I/O after unlink
+FSTEST PASS: nested paths and directory unlink rules
+FSTEST ALL PASS
+T1 PASS: concurrent rw + link/unlink consistent
+T5-1 copies: 3 -> 4 (delta 1)
+T5-2 copies delta = 2 (expect 2)
+lab2-storm PASS (13 assertions)
+lab3-concurrent PASS (6 assertions)
+lab5-official PASS (11 assertions)
+lab4-policy PASS (6 assertions)
+lab5-cowtest PASS (13 assertions)
+lab5-vmtest PASS (3 assertions)
+lab5-oom PASS (7 assertions)
+lab4-stress PASS (12 assertions)
+lab5-refcount PASS (4 assertions)
+lab3-official PASS (8 assertions)
+lab3-check PASS (12 assertions)

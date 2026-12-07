@@ -5,12 +5,12 @@
 
 | 断电阶段 | 模拟断电时刻（`log.c` 对应位置） | 重启时日志头 `header.n > 0`？ | `recover_from_log()` 动作 | `cat crashfile` 期望输出 | 你的代码插入位置与实测结果 |
 | :---: | :--- | :---: | :--- | :--- | :--- |
-| Stage 0 | 新事务开启（`begin_op`）之前 | 否（`n == 0`） | 无未完成提交，不重放 | `OLD-CONTENT` | `sys_crash_at(0)` 立即复位；待填 |
-| Stage 1 | `write_log()` 向磁盘日志数据区写入途中（仅写完前一半日志块） | 否（`n == 0`） | 放弃未提交日志，不重放 | `OLD-CONTENT` | 待填 `log.c` 行号与实测 |
-| Stage 2 | `write_log()` 日志数据块全部落盘、`write_head()` 提交标记尚未写入 | 否（`n == 0`） | 放弃未提交日志，不重放 | `OLD-CONTENT` | 待填 `log.c` 行号与实测 |
-| Stage 3 | `write_head()` 提交标记（`header.n > 0`）刚落盘、`install_trans` 未开始 | 是（`n > 0`） | 执行 `install_trans(1)` 重放至原位并清零日志头 | `STAGE-3-COMMITTED` | 待填 `log.c` 行号与实测 |
-| Stage 4 | `install_trans(0)` 向磁盘原位块回写一半时断电 | 是（`n > 0`） | 重新执行 `install_trans(1)` 覆盖写回全部原位块并清零日志头 | `STAGE-4-COMMITTED` | 待填 `log.c` 行号与实测 |
-| Stage 5 | `install_trans(0)` 全部写回原位、日志头尚未清零复位前断电 | 是（`n > 0`） | 幂等重放 `install_trans(1)` 后清零日志头，数据不产生叠加副作用 | `STAGE-5-COMMITTED` | 待填 `log.c` 行号与实测 |
+| Stage 0 | 新事务开启（`begin_op`）之前 | 否（`n == 0`） | 无未完成提交，不重放 | `OLD-CONTENT` | crash.c:62，直接复位。重启未重放，输出 OLD-CONTENT。 |
+| Stage 1 | `write_log()` 向磁盘日志数据区写入途中（仅写完前一半日志块） | 否（`n == 0`） | 放弃未提交日志，不重放 | `OLD-CONTENT` | log.c:44，日志数据第一块写完。重启未重放，输出 OLD-CONTENT。 |
+| Stage 2 | `write_log()` 日志数据块全部落盘、`write_head()` 提交标记尚未写入 | 否（`n == 0`） | 放弃未提交日志，不重放 | `OLD-CONTENT` | log.c:127，日志数据全部写完。重启未重放，输出 OLD-CONTENT。 |
+| Stage 3 | `write_head()` 提交标记（`header.n > 0`）刚落盘、`install_trans` 未开始 | 是（`n > 0`） | 执行 `install_trans(1)` 重放至原位并清零日志头 | `STAGE-3-COMMITTED` | log.c:129，写完提交头。重启重放 2 块，输出 STAGE-3-COMMITTED。 |
+| Stage 4 | `install_trans(0)` 向磁盘原位块回写一半时断电 | 是（`n > 0`） | 重新执行 `install_trans(1)` 覆盖写回全部原位块并清零日志头 | `STAGE-4-COMMITTED` | log.c:60，原位安装完成第一块。重启重放 2 块，输出 STAGE-4-COMMITTED。 |
+| Stage 5 | `install_trans(0)` 全部写回原位、日志头尚未清零复位前断电 | 是（`n > 0`） | 幂等重放 `install_trans(1)` 后清零日志头，数据不产生叠加副作用 | `STAGE-5-COMMITTED` | log.c:131，原位安装完成。重启重放 2 块，输出 STAGE-5-COMMITTED。 |
 
 ## 操作步骤（针对 `Stage 0` ～ `Stage 5`）
 
@@ -20,3 +20,5 @@
    - 随后触发或武装第 `N` 阶段断电，系统打印 `[crash] injecting power-off at stage N` 并自动热复位重启。
 3. 重启回到 `sh>` 后，观察启动日志是否打印 `recover_from_log` 重放提示，再输入 `cat crashfile` 校验文件内容是否与上表一致。
 4. 将六个阶段的实测输出与 `log.c` 钩子行号填入上表，归入 `doc/lab6/crashmap.md` 提交。
+
+实测使用同一个 QEMU 虚拟磁盘，六次均在读回后检查日志头块，计数均为 0。

@@ -3,7 +3,6 @@
 #include "param.h"
 #include "memlayout.h"
 #include "syscall.h"
-#include "console.h"
 #include "vmm.h"
 #include "vm.h"
 #include "kalloc.h"
@@ -21,6 +20,10 @@ uint64 argaddr(int n) {
 }
 int argint(int n) { return (int)argaddr(n); }
 
+int argstr(int n, char *dst, uint max) {
+  return copyinstr(myproc()->pagetable, dst, argaddr(n), max);
+}
+
 static long sys_pmc(void) {
   switch (argint(0)) {
   case 0: return kcow_copy_count();
@@ -30,7 +33,7 @@ static long sys_pmc(void) {
 }
 
 static int sys_exec(struct proc *p) {
-  char name[64];
+  char name[MAXPATH];
   if (copyinstr(p->pagetable, name, argaddr(0), sizeof(name)) < 0) return -1;
   uint64 uargv = argaddr(1);
   if (!uargv) return procexec(name, 0, 0);
@@ -76,35 +79,24 @@ void syscall(void) {
   case SYS_schedstat: result = procschedstat(argint(0), argaddr(1), argaddr(2)); break;
   case SYS_time_rdtime: result = r_time(); break;
   case SYS_setickets: result = procsetickets(argint(0)); break;
+  case SYS_crash_at: result = sys_crash_at(); break;
   case SYS_pmc: result = sys_pmc(); break;
   case SYS_getpid: result = p->pid; break;
   case SYS_sbrk:
     if (argint(1) == SBRK_EAGER || argint(1) == SBRK_LAZY)
       result = procsbrk(argint(0)); // Lab3 两种请求均即时分配。
     break;
-  case SYS_read:
-  case SYS_write: {
-    int fd = argint(0), n = argint(2);
-    uint64 addr = argaddr(1);
-    int reading = p->tf->a7 == SYS_read;
-    if (n < 0 || (reading ? fd != 0 : fd != 1 && fd != 2) ||
-        usercheck(p->pagetable, addr, (uint64)n, reading) < 0) break;
-    if (reading) {
-      result = consoleread(addr, n);
-    } else {
-      char buffer[128];
-      int copied = 0;
-      while (copied < n) {
-        int count = n - copied;
-        if (count > (int)sizeof(buffer)) count = sizeof(buffer);
-        if (copyin(p->pagetable, buffer, addr + copied, count) < 0) break;
-        for (int i = 0; i < count; i++) consoleputc(buffer[i]);
-        copied += count;
-      }
-      result = copied == n ? n : -1;
-    }
-    break;
-  }
+  case SYS_read: result = sys_read(); break;
+  case SYS_write: result = sys_write(); break;
+  case SYS_open: result = sys_open(); break;
+  case SYS_close: result = sys_close(); break;
+  case SYS_fstat: result = sys_fstat(); break;
+  case SYS_dup: result = sys_dup(); break;
+  case SYS_link: result = sys_link(); break;
+  case SYS_unlink: result = sys_unlink(); break;
+  case SYS_mkdir: result = sys_mkdir(); break;
+  case SYS_mknod: result = sys_mknod(); break;
+  case SYS_chdir: result = sys_chdir(); break;
   default: break;
   }
 #ifdef LAB3_SELFTEST
