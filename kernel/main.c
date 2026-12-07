@@ -52,6 +52,7 @@ void main(void) {
     procinit();
     
     trapinit();
+    virtio_disk_init();
     
     userinit();
   

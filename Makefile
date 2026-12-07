@@ -9,7 +9,8 @@ QEMU = qemu-system-riscv64
 # 将 Lab2 进程、系统调用、陷阱入口、上下文切换和内嵌程序链接进内核。
 OBJS = kernel/entry.o kernel/start.o kernel/console.o kernel/printf.o kernel/main.o \
        kernel/proc.o kernel/syscall.o kernel/trap.o kernel/kernelvec.o \
-       kernel/swtch.o kernel/trampoline.o kernel/userimg.o kernel/kalloc.o kernel/vmm.o kernel/spinlock.o
+       kernel/swtch.o kernel/trampoline.o kernel/userimg.o kernel/kalloc.o kernel/vmm.o kernel/spinlock.o \
+       kernel/virtio_disk.o kernel/kstring.o
 
 # 临时验证默认关闭；配置变化通过 stamp 触发重编译，避免混用对象。
 LAB4_LOST_WAKE ?= 0
@@ -41,6 +42,7 @@ kernel/kernel: $(OBJS) kernel/kernel.ld
 include Makefile.upgrade
 UPROGS += badecall bufstorm badaccess memcap lab3check bench lottery_test stride_test alt priority_test lab4check
 UPROGS += zerocopy cowpair echo cowtest vmtest
+UPROGS += fsstress cat crashtest
 
 .PHONY: FORCE
 FORCE:
@@ -88,6 +90,31 @@ kernel/user_meta.h: tools/user_meta.py $(addprefix user-flat/,$(UPROGS:=.bin))
 	python3 tools/user_meta.py $(UPROGS) > $@.tmp
 	mv $@.tmp $@
 
+HOSTCC ?= cc
+
+QEMUOPTS_FS = -global virtio-mmio.force-legacy=false \
+              -drive file=fs.img,if=none,format=raw,id=x0 \
+              -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+QEMU += $(QEMUOPTS_FS)
+
+# 保留中间产物 user-flat/%.bin，防止先执行 make fs.img 时被 GNU Make 自动清理
+.PRECIOUS: user-flat/%.bin
+
+# 从 user-flat/%.elf 剥离调试段生成精简 ELF 可执行文件 user/_%（匹配 mkfs 的 "user/_name" 规则）
+user/_%: user-flat/%.bin
+	$(OBJCOPY) -S user-flat/$*.elf $@
+
+mkfs/mkfs: mkfs/mkfs.c kernel/fs.h kernel/param.h kernel/types.h kernel/stat.h kernel/course_sid.h
+	mkdir -p mkfs
+	$(HOSTCC) -Wall -Werror -I. -o mkfs/mkfs mkfs/mkfs.c
+
+fs.img: mkfs/mkfs $(patsubst %,user/_%,$(UPROGS))
+	./mkfs/mkfs fs.img $(patsubst %,user/_%,$(UPROGS))
+
+fsimg: fs.img
+
+qemu: fs.img
+
 # 验收环境固定(排雷环节禁止改动本行以下内容)
 qemu: kernel/kernel
 	$(QEMU) -machine virt -bios none -kernel kernel/kernel -nographic
@@ -96,3 +123,6 @@ clean:
 	rm -f kernel/*.o kernel/kernel
 
 $(OBJS): kernel/proc.h kernel/spinlock.h
+
+$(OBJS): kernel/defs.h
+kernel/virtio_disk.o: kernel/buf.h kernel/fs.h kernel/sleeplock.h kernel/virtio.h

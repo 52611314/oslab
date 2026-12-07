@@ -17,6 +17,8 @@ static void nexttick(void) {
 
 void trapinit(void) {
   w_stvec((uint64)kernelvec);
+  *(volatile uint *)(PLIC_PRIORITY + VIRTIO0_IRQ * 4) = 1;
+  *(volatile uint *)PLIC_SENABLE(0) |= 1U << VIRTIO0_IRQ;
   clockinit();
   nexttick();
   w_sie(SIE_SEIE | SIE_STIE);
@@ -34,6 +36,7 @@ static int devintr(void) {
     // claim 取待处理源；处理后写回同一 irq 编号表示 complete。
     uint irq = *(volatile uint *)PLIC_SCLAIM(0);
     if (irq == UART0_IRQ) consoleintr();
+    else if (irq == VIRTIO0_IRQ) virtio_disk_intr();
     if (irq) *(volatile uint *)PLIC_SCLAIM(0) = irq;
     return 1;
   }

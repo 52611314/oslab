@@ -52,4 +52,4 @@ kernel/userimg.S: Makefile $(addprefix user-flat/,$(UPROGS:=.bin))
 	mv $@.tmp $@
 
 clean-extra:
-	rm -rf user-flat kernel/userimg.S user/usys.S
+	rm -rf user-flat kernel/userimg.S kernel/user_meta.h user/usys.S user/_* mkfs/mkfs fs.img

@@ -12,14 +12,14 @@
 #endif
 
 // 系统调用 ABI：a7=编号，a0-a2=参数，a0=返回值。
-static uint64 argaddr(int n) {
+uint64 argaddr(int n) {
   switch (n) {
   case 0: return myproc()->tf->a0;
   case 1: return myproc()->tf->a1;
   default: return myproc()->tf->a2;
   }
 }
-static int argint(int n) { return (int)argaddr(n); }
+int argint(int n) { return (int)argaddr(n); }
 
 static long sys_pmc(void) {
   switch (argint(0)) {

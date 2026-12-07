@@ -3,7 +3,7 @@
 #include "memlayout.h"
 #include "course_sid.h"
 #include "printf.h"
-#include "spinlock.h"
+#include "defs.h"
 #include "kalloc.h"
 
 #define RAM_PAGES ((PHYSTOP - KERNBASE) / PGSIZE)

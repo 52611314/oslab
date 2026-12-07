@@ -9,7 +9,7 @@ void panic(const char *s) {
 }
 void initlock(struct spinlock *lk, const char *name) {
     lk->locked = 0; 
-    lk->name = name; 
+    lk->name = (char *)name;
     lk->cpu = 0;
 }
 void push_off(void) {

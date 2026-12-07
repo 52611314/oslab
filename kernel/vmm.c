@@ -344,6 +344,8 @@ void kvminit(void) {
   kernel_pagetable = kalloc();
   kmap(KERNBASE, KERNBASE, PHYSTOP - KERNBASE, PTE_R | PTE_W | PTE_X);
   kmap(UART0, UART0, PGSIZE, PTE_R | PTE_W);
+  kmap(VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+  kmap(0x100000UL, 0x100000UL, PGSIZE, PTE_R | PTE_W); // SiFive test device.
   // 实际使用的 priority、S enable、S threshold/claim；无需映射整个 64MiB PLIC。
   kmap(PLIC, PLIC, PGSIZE, PTE_R | PTE_W);
   kmap(PGROUNDDOWN(PLIC_SENABLE(0)), PGROUNDDOWN(PLIC_SENABLE(0)), PGSIZE, PTE_R | PTE_W);

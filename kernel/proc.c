@@ -283,6 +283,10 @@ void procwakeup(void *chan) {
     release(&p->lock);
   }
 }
+// Course disk and filesystem code use the same condition-lock protocol.
+void sleep(void *chan, struct spinlock *lock) { procsleep(chan, lock); }
+void wakeup(void *chan) { procwakeup(chan); }
+
 int procfork(void) {
   struct proc *parent = myproc(), *child = allocproc();
   if (!child) return -1;

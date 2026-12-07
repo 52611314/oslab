@@ -1,0 +1,12 @@
+/fs.img
+/mkfs/mkfs
+/user-flat/
+/user/_*
+/user/usys.S
+/kernel/.lab3-config
+/kernel/kernel
+/kernel/userimg.S
+/kernel/user_meta.h
+*.o
+*.log
+/提交-lab6-*.zip

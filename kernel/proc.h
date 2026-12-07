@@ -2,7 +2,7 @@
 #define PROC_H
 #include "riscv.h"
 #include "lab2.h"
-#include "spinlock.h"
+#include "defs.h"
 
 struct trapframe {
   uint64 kernel_satp, kernel_sp, kernel_trap, epc, kernel_hartid;
