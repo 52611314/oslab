@@ -24,21 +24,21 @@
 #define R(r) ((volatile uint32 *)(VIRTIO0 + (r)))
 
 static struct disk {
-  struct virtq_desc *desc;
-  struct virtq_avail *avail;
-  struct virtq_used *used;
+  struct virtq_desc *desc;   // 描述符表
+  struct virtq_avail *avail; // 驱动 → 设备 的可用环
+  struct virtq_used *used;   // 设备 → 驱动 的已用环
 
-  char free[NUM];
-  uint16 used_idx;
+  char free[NUM];            // 每个描述符是否空闲
+  uint16 used_idx;           // 驱动处理到的 used 环位置
 
   struct {
-    struct buf *b;
-    char status;
+    struct buf *b;           // 该请求对应的缓冲区
+    char status;             // 设备写回的状态
   } info[NUM];
 
-  struct virtio_blk_req ops[NUM];
+  struct virtio_blk_req ops[NUM];  // 每个请求头
 
-  struct spinlock vdisk_lock;
+  struct spinlock vdisk_lock;      // 保护整个磁盘驱动状态
 } disk;
 
 void
@@ -50,23 +50,20 @@ virtio_disk_init(void)
 
   if (*R(VIRTIO_MMIO_MAGIC_VALUE) != 0x74726976 ||
       *R(VIRTIO_MMIO_VERSION) != 2 || *R(VIRTIO_MMIO_DEVICE_ID) != 2 ||
-      *R(VIRTIO_MMIO_VENDOR_ID) != 0x554d4551) {
+      *R(VIRTIO_MMIO_VENDOR_ID) != 0x554d4551) {//QEMU
     panic("could not find virtio disk");
   }
+  
+  *R(VIRTIO_MMIO_STATUS) = status;//复位设备
 
-  // reset device
-  *R(VIRTIO_MMIO_STATUS) = status;
-
-  // set ACKNOWLEDGE status bit
   status |= VIRTIO_CONFIG_S_ACKNOWLEDGE;
   *R(VIRTIO_MMIO_STATUS) = status;
-
-  // set DRIVER status bit
+  
   status |= VIRTIO_CONFIG_S_DRIVER;
-  *R(VIRTIO_MMIO_STATUS) = status;
+  *R(VIRTIO_MMIO_STATUS) = status;//驱动已识别设备
 
-  // negotiate features
-  uint64 features = *R(VIRTIO_MMIO_DEVICE_FEATURES);
+  //协商特性
+  uint64 features = *R(VIRTIO_MMIO_DEVICE_FEATURES);//清除掉下列不支持的特性
   features &= ~(1 << VIRTIO_BLK_F_RO);
   features &= ~(1 << VIRTIO_BLK_F_SCSI);
   features &= ~(1 << VIRTIO_BLK_F_FLUSH);
@@ -75,7 +72,7 @@ virtio_disk_init(void)
   features &= ~(1 << VIRTIO_F_ANY_LAYOUT);
   features &= ~(1 << VIRTIO_RING_F_EVENT_IDX);
   features &= ~(1 << VIRTIO_RING_F_INDIRECT_DESC);
-  *R(VIRTIO_MMIO_DRIVER_FEATURES) = features;
+  *R(VIRTIO_MMIO_DRIVER_FEATURES) = features;//写回
 
   status |= VIRTIO_CONFIG_S_FEATURES_OK;
   *R(VIRTIO_MMIO_STATUS) = status;
@@ -84,7 +81,7 @@ virtio_disk_init(void)
   if (!(status & VIRTIO_CONFIG_S_FEATURES_OK))
     panic("virtio disk FEATURES_OK unset");
 
-  // initialize queue 0.
+  //初始化队列0
   *R(VIRTIO_MMIO_QUEUE_SEL) = 0;
 
   if (*R(VIRTIO_MMIO_QUEUE_READY))
@@ -98,7 +95,7 @@ virtio_disk_init(void)
 
   disk.desc = kalloc();
   disk.avail = kalloc();
-  disk.used = kalloc();
+  disk.used = kalloc();//分配三页内存
   if (!disk.desc || !disk.avail || !disk.used)
     panic("virtio disk kalloc");
   memset(disk.desc, 0, PGSIZE);
@@ -117,7 +114,7 @@ virtio_disk_init(void)
   *R(VIRTIO_MMIO_QUEUE_READY) = 0x1;
 
   for (int i = 0; i < NUM; i++)
-    disk.free[i] = 1;
+    disk.free[i] = 1;//初始化描述符空闲位图
 
   status |= VIRTIO_CONFIG_S_DRIVER_OK;
   *R(VIRTIO_MMIO_STATUS) = status;
@@ -181,7 +178,7 @@ alloc3_desc(int *idx)
 void
 virtio_disk_rw(struct buf *b, int write)
 {
-  uint64 sector = b->blockno * (BSIZE / 512);
+  uint64 sector = b->blockno * (BSIZE / 512);//计算扇区号   
 
   acquire(&disk.vdisk_lock);
 
@@ -200,7 +197,7 @@ virtio_disk_rw(struct buf *b, int write)
   else
     buf0->type = VIRTIO_BLK_T_IN;
   buf0->reserved = 0;
-  buf0->sector = sector;
+  buf0->sector = sector;//填写请求头
 
   disk.desc[idx[0]].addr = (uint64)buf0;
   disk.desc[idx[0]].len = sizeof(struct virtio_blk_req);
@@ -222,15 +219,15 @@ virtio_disk_rw(struct buf *b, int write)
   disk.desc[idx[2]].flags = VRING_DESC_F_WRITE;
   disk.desc[idx[2]].next = 0;
 
-  b->disk = 1;
+  b->disk = 1;//记录buf，初始化状态
   disk.info[idx[0]].b = b;
 
   disk.avail->ring[disk.avail->idx % NUM] = idx[0];
   io_fence();
   disk.avail->idx += 1;
-  io_fence();
+  io_fence();//提交到avail环
 
-  *R(VIRTIO_MMIO_QUEUE_NOTIFY) = 0;
+  *R(VIRTIO_MMIO_QUEUE_NOTIFY) = 0;//通知设备
 
   while (b->disk == 1) {
     sleep(b, &disk.vdisk_lock);
@@ -247,8 +244,8 @@ virtio_disk_intr(void)
 {
   acquire(&disk.vdisk_lock);
 
-  *R(VIRTIO_MMIO_INTERRUPT_ACK) = *R(VIRTIO_MMIO_INTERRUPT_STATUS) & 0x3;
-  io_fence();
+  *R(VIRTIO_MMIO_INTERRUPT_ACK) = *R(VIRTIO_MMIO_INTERRUPT_STATUS) & 0x3;//低 2 位写回 INTERRUPT_ACK 清中断。
+  io_fence();//内存屏障
 
   while (disk.used_idx != disk.used->idx) {
     io_fence();

@@ -123,7 +123,7 @@ ialloc(uint dev, short type)
 }
 
 void
-iupdate(struct inode *ip)
+iupdate(struct inode *ip)//找到inode所在块再定位记录
 {
   struct buf *bp = bread(ip->dev, IBLOCK(ip->inum, sb));
   struct dinode *dip = (struct dinode *)bp->data + ip->inum % IPB;
@@ -333,8 +333,7 @@ readi(struct inode *ip, int user_dst, uint64 dst, uint off, uint n)
   return (int)tot;
 }
 
-int
-writei(struct inode *ip, int user_src, uint64 src, uint off, uint n)
+int writei(struct inode *ip, int user_src, uint64 src, uint off, uint n)
 {
   uint tot, m;
   struct buf *bp;
@@ -345,10 +344,10 @@ writei(struct inode *ip, int user_src, uint64 src, uint off, uint n)
     return -1;
 
   for (tot = 0; tot < n; tot += m, off += m, src += m) {
-    uint addr = bmap(ip, off / BSIZE, 1);
+    uint addr = bmap(ip, off / BSIZE, 1);//寻找或分配磁块
     if (addr == 0)
       break;
-    bp = bread(ip->dev, addr);
+    bp = bread(ip->dev, addr);//取得缓存
     m = min(n - tot, BSIZE - off % BSIZE);
     if (user_src) {
       if (copyin(myproc()->pagetable, (char *)(bp->data + (off % BSIZE)), src, m) < 0) {
@@ -358,7 +357,7 @@ writei(struct inode *ip, int user_src, uint64 src, uint off, uint n)
     } else {
       memmove(bp->data + (off % BSIZE), (char *)src, m);
     }
-    log_write(bp);
+    log_write(bp);//通过copyin或memmove写入bp->data
     brelse(bp);
   }
 

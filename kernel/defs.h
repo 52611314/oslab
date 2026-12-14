@@ -50,6 +50,7 @@ void log_write(struct buf *);
 void crash_at(int);
 int crash_should_fire(int);
 uint64 sys_crash_at(void);
+uint64 sys_fifotest(void);
 
 int argstr(int, char *, uint);
 void fsinit(int);

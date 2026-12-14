@@ -48,3 +48,4 @@ entry("time_rdtime");
 entry("setickets");
 entry("pmc");
 entry("crash_at");
+entry("fifotest");

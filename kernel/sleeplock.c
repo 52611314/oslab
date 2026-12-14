@@ -5,8 +5,8 @@
 void initsleeplock(struct sleeplock *lock, char *name) {
   initlock(&lock->lk, "sleep lock");
   lock->name = name;
-  lock->locked = 0;
-  lock->pid = 0;
+  lock->locked = 0;//记录是否占用
+  lock->pid = 0;//记录持有者
 }
 
 void acquiresleep(struct sleeplock *lock) {

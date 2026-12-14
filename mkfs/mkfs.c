@@ -113,7 +113,7 @@ main(int argc, char *argv[])
     "nmeta %d (boot, super, log blocks %u, inode blocks %u, bitmap blocks %u) blocks %d total %d\n",
     nmeta, nlog, ninodeblocks, nbitmap, nblocks, FSSIZE);
 
-  freeblock = nmeta; // the first free block that we can allocate
+  freeblock = nmeta; //可分配的第一个空闲块
 
   for (i = 0; i < FSSIZE; i++)
     wsect(i, zeroes);

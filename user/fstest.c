@@ -73,7 +73,15 @@ static void links(void) {
   check(close(fd) == 0 && close(other) == 0 && close(duplicate) == 0, "last close");
 }
 
-int main(void) {
+int main(int argc, char *argv[]) {
+  if (argc > 2 || (argc == 2 && strcmp(argv[1], "fifo") != 0)) {
+    printf("usage: fstest [fifo]\n");
+    exit(1);
+  }
+  check(fifotest() == 0, "FIFO replacement");
+  if (argc == 2)
+    exit(0);
+
   check(mkdir("fscheck") == 0, "mkdir test directory");
   for (int round = 0; round < 3; round++)
     bigfile(round);

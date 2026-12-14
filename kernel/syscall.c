@@ -80,6 +80,7 @@ void syscall(void) {
   case SYS_time_rdtime: result = r_time(); break;
   case SYS_setickets: result = procsetickets(argint(0)); break;
   case SYS_crash_at: result = sys_crash_at(); break;
+  case SYS_fifotest: result = sys_fifotest(); break;
   case SYS_pmc: result = sys_pmc(); break;
   case SYS_getpid: result = p->pid; break;
   case SYS_sbrk:

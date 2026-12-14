@@ -58,3 +58,4 @@ int setickets(int tickets);
 unsigned long long pmc(int which);   // 0=累计复制次数,1=当前共享页数
 // lab6 受控断电注入(SYS_crash_at = 27; stage 取 0..5)
 int crash_at(int stage);
+int fifotest(void);

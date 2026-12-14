@@ -1,6 +1,7 @@
 #include "defs.h"
 #include "buf.h"
 #include "course_sid.h"
+#include "param.h"
 
 #if LAB6_REPLACE_POLICY != 1
 #error "This implementation uses the assigned FIFO policy"
@@ -25,7 +26,7 @@ void binit(void) {
 static struct buf *bget(uint dev, uint blockno) {
   for (;;) {
     acquire(&cache.lock);
-    struct buf *victim = 0;
+    struct buf *victim = 0;//查找待替换槽位
     for (int i = 0; i < LAB6_BUF_SLOTS; i++) {
       struct buf *b = &cache.slots[i];
       if (b->seq && b->dev == dev && b->blockno == blockno) {
@@ -33,14 +34,14 @@ static struct buf *bget(uint dev, uint blockno) {
         release(&cache.lock);
         acquiresleep(&b->lock);
         return b;
-      }
+      }//命中已有块时不修改seq
       if (!b->refcnt && (!victim || b->seq < victim->seq))
-        victim = b;
+        victim = b;//未命中时选中seq最小的块
     }
-    if (!victim)
+    if (!victim)//所有槽位都在引用
       panic("bget: no buffers");
     victim->refcnt = 1;
-    if (!victim->valid || !victim->dirty) {
+    if (!victim->valid || !victim->dirty) {//无效或数据与磁盘一致
       victim->dev = dev;
       victim->blockno = blockno;
       victim->valid = 0;
@@ -51,8 +52,6 @@ static struct buf *bget(uint dev, uint blockno) {
       return victim;
     }
 
-    // Keep the old identity while writing. Recheck whether the requested
-    // block was installed by another process before reusing any slot.
     release(&cache.lock);
     acquiresleep(&victim->lock);
     bwrite(victim);
@@ -96,6 +95,62 @@ void bunpin(struct buf *b) {
 void brelse(struct buf *b) {
   releasesleep(&b->lock);
   bunpin(b);
+}
+
+// Choose a range that will be newly loaded even when the test is repeated.
+static uint fifo_test_start(void) {
+  const uint width = LAB6_BUF_SLOTS + 1;
+  acquire(&cache.lock);
+  for (uint end = FSSIZE; end > width; end -= width) {
+    uint first = end - width;
+    int i;
+    for (i = 0; i < LAB6_BUF_SLOTS; i++) {
+      const struct buf *b = &cache.slots[i];
+      if (b->seq && b->dev == ROOTDEV && b->blockno >= first && b->blockno < end)
+        break;
+    }
+    if (i == LAB6_BUF_SLOTS) {
+      release(&cache.lock);
+      return first;
+    }
+  }
+  release(&cache.lock);
+  return 0;
+}
+
+uint64 sys_fifotest(void) {
+  // Use the normal filesystem admission gate to keep other disk operations
+  // from interleaving with the access sequence.
+  begin_op();
+  uint first = fifo_test_start();
+  if (first == 0) {
+    end_op();
+    return -1;
+  }
+
+  uint incoming = first + LAB6_BUF_SLOTS;
+  for (uint block = first; block < incoming; block++)
+    brelse(bread(ROOTDEV, block));
+  brelse(bread(ROOTDEV, first));
+
+  // Identify the victim from the actual slot reused by the extra read.
+  uint previous[LAB6_BUF_SLOTS];
+  acquire(&cache.lock);
+  for (int i = 0; i < LAB6_BUF_SLOTS; i++)
+    previous[i] = cache.slots[i].blockno;
+  release(&cache.lock);
+  struct buf *b = bread(ROOTDEV, incoming);
+  uint evicted = previous[b - cache.slots];
+  brelse(b);
+  end_op();
+
+  printf("FIFO load: blocks %d..%d (%d slots)\n", first, incoming - 1, LAB6_BUF_SLOTS);
+  printf("FIFO hit: block %d\n", first);
+  printf("FIFO replace: block %d -> %d\n", evicted, incoming);
+  if (evicted != first)
+    return -1;
+  printf("FIFO PASS: evicted oldest loaded block\n");
+  return 0;
 }
 
 #ifdef LAB6_SELFTEST

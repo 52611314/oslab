@@ -17,7 +17,7 @@
 #define LAB5_COW_BUDGET 185  /* 缺页复制预算(次) */
 #define LAB5_KILL_SEMANTICS 1  /* 0=立即不复制 1=完成当前复制 */
 #define LAB6_REPLACE_POLICY 1  /* 0=LRU 1=FIFO 2=CLOCK 3=LFU */
-#define LAB6_BUF_SLOTS 9  /* 缓存槽位数 */
+#define LAB6_BUF_SLOTS 8  /* 缓存槽位数 */
 #define LAB6_LOG_BLOCKS 33  /* 日志块数 */
 
 #endif

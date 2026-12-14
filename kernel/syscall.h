@@ -26,3 +26,4 @@
 #define SYS_setickets  25
 #define SYS_pmc        26
 #define SYS_crash_at   27
+#define SYS_fifotest   28

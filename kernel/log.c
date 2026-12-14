@@ -124,9 +124,9 @@ static void commit(void) {
   if (!log.lh.n)
     return;
   write_log();
-  checkpoint(CRASH_LOG_WRITTEN);
+  checkpoint(CRASH_LOG_WRITTEN);//开始写
   write_head(); // Commit point.
-  checkpoint(CRASH_HEADER_DONE);
+  checkpoint(CRASH_HEADER_DONE);//写完
   install_trans(0);
   checkpoint(CRASH_INSTALL_DONE);
   log.lh.n = 0;
